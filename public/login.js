@@ -137,23 +137,23 @@ function renderForm() {
 
   if (isRecovery) {
     $('formHeading').textContent = 'Set a new password';
-    $('formSub').textContent = 'Choose a strong password for your Eventora account.';
+    $('formSub').textContent = 'Enter a new password for your account';
   } else if (isForgot) {
-    $('formHeading').textContent = 'Reset your password';
-    $('formSub').textContent = 'Enter your email and we will send you a recovery link.';
+    $('formHeading').textContent = 'Reset password';
+    $('formSub').textContent = 'We will send a reset link to your email';
     $('submitBtn').textContent = 'Send Reset Link';
   } else if (isAdmin) {
-    $('formHeading').textContent = isSignup ? 'Activate organiser account' : 'Organiser sign in';
+    $('formHeading').textContent = isSignup ? 'Activate organiser' : 'Organiser sign in';
     $('formSub').textContent = isSignup
-      ? 'Create or upgrade an account using the server organiser access key.'
-      : 'Sign in with an authorised organiser account to manage events and view full attendee info.';
-    $('submitBtn').textContent = isSignup ? 'Activate Organiser Account' : 'Sign In as Organiser';
+      ? 'Use the organiser access key to continue'
+      : 'Sign in to manage events';
+    $('submitBtn').textContent = isSignup ? 'Create Organiser Account' : 'Sign In';
   } else {
-    $('formHeading').textContent = isSignup ? 'Create participant account' : 'Sign in to Eventora';
+    $('formHeading').textContent = isSignup ? 'Create account' : 'Welcome back';
     $('formSub').textContent = isSignup
-      ? 'Create your participant account to view campus events and reserve seats.'
-      : 'Welcome back — sign in to view your account details and book events.';
-    $('submitBtn').textContent = isSignup ? 'Create Account' : 'Sign In as Participant';
+      ? 'Sign up to get started with Eventora'
+      : 'Sign in to your Eventora account';
+    $('submitBtn').textContent = isSignup ? 'Create Account' : 'Sign In';
   }
 
   updateStrength();
