@@ -28,6 +28,20 @@ const SUPABASE_CLIENT_OPTIONS = {
 
 const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+export function normalizeSupabaseUrl(raw = '') {
+  const trimmed = String(raw).trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const cleanedPath = parsed.pathname
+      .replace(/\/(rest|auth|storage|functions|realtime)\/v1\/?.*$/i, '')
+      .replace(/\/+$/, '');
+    return `${parsed.origin}${cleanedPath}`;
+  } catch {
+    return trimmed;
+  }
+}
+
 function getOriginUrl(req, fallbackPort = 3000) {
   const protoHeader = (req.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
   const proto = protoHeader === 'https' || req.secure ? 'https' : 'http';
@@ -40,6 +54,26 @@ function describeDbError(error, fallback) {
   console.error(fallback, error);
   const msg = String(error?.message || '');
   const code = String(error?.code || '');
+  if (
+    code === 'PGRST125'
+    || /invalid path specified in request url/i.test(msg)
+  ) {
+    return {
+      status: 502,
+      code: 'INVALID_SUPABASE_URL',
+      error: 'SUPABASE_URL looks malformed (remove trailing /rest/v1 from .env and restart the server).',
+    };
+  }
+  if (
+    code === '42501'
+    || /permission denied/i.test(msg)
+  ) {
+    return {
+      status: 503,
+      code: 'DB_PERMISSION_DENIED',
+      error: 'Database permission denied for service_role. Run the GRANT statements from schema.sql in Supabase SQL Editor.',
+    };
+  }
   if (
     code === 'PGRST205'
     || code === '42P01'
@@ -500,19 +534,22 @@ if (isMainModule) {
     PORT = 3000,
   } = process.env;
 
-  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
+  const supabaseUrl = normalizeSupabaseUrl(SUPABASE_URL);
+  const serviceKey = String(SUPABASE_SERVICE_KEY).trim();
+
+  if (!supabaseUrl || !serviceKey) {
     console.error('Missing SUPABASE_URL or SUPABASE_SERVICE_KEY in environment');
     process.exit(1);
   }
 
-  const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, SUPABASE_CLIENT_OPTIONS);
+  const db = createClient(supabaseUrl, serviceKey, SUPABASE_CLIENT_OPTIONS);
   const createAuthClient = () =>
-    createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, SUPABASE_CLIENT_OPTIONS);
+    createClient(supabaseUrl, serviceKey, SUPABASE_CLIENT_OPTIONS);
 
   const app = createApp({
     db,
     createAuthClient,
-    adminKey: ADMIN_KEY,
+    adminKey: String(ADMIN_KEY).trim(),
     adminEmails: parseAdminEmails(ADMIN_EMAILS),
     port: PORT,
   });

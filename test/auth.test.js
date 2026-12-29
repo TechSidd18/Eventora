@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createApp } from '../server.js';
+import { createApp, normalizeSupabaseUrl } from '../server.js';
 import { parseCookies, serializeUser, verifyAdminKey } from '../lib/auth.js';
 
 function createMockSupabase() {
@@ -280,6 +280,15 @@ test('helper utilities handle cookie parsing, timing-safe admin key, and role tr
     app_metadata: { role: 'admin' },
   });
   assert.equal(realAdmin.role, 'admin');
+
+  assert.equal(
+    normalizeSupabaseUrl('https://demo.supabase.co/rest/v1/'),
+    'https://demo.supabase.co'
+  );
+  assert.equal(
+    normalizeSupabaseUrl(' https://demo.supabase.co/ '),
+    'https://demo.supabase.co'
+  );
 });
 
 test('attendee signup, login, session cookies, booking, cancellation, and logout work end-to-end', async () => {
@@ -617,5 +626,25 @@ test('database schema-missing error returns diagnostic 503 payload on /api/event
     const data = await res.json();
     assert.equal(data.code, 'SCHEMA_MISSING');
     assert.match(data.error, /schema\.sql/i);
+  });
+
+  const deniedDb = {
+    from() {
+      return {
+        select() { return this; },
+        order: async () => ({
+          data: null,
+          error: { code: '42501', message: 'permission denied for view event_list' },
+        }),
+      };
+    },
+    auth: { async getUser() { return { data: { user: null }, error: null }; } },
+  };
+  await withServer({ db: deniedDb }, async ({ baseUrl }) => {
+    const res = await fetch(`${baseUrl}/api/events`);
+    assert.equal(res.status, 503);
+    const data = await res.json();
+    assert.equal(data.code, 'DB_PERMISSION_DENIED');
+    assert.match(data.error, /GRANT/i);
   });
 });

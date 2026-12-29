@@ -22,6 +22,11 @@ select e.*, e.seats - count(r.id) as seats_left
 from events e left join registrations r on r.event_id = e.id
 group by e.id;
 
+grant usage on schema public to service_role;
+grant select, insert, update, delete on table events, registrations to service_role;
+grant select on event_list to service_role;
+grant usage, select on all sequences in schema public to service_role;
+
 -- overbooking rokne ke liye
 create function check_seats() returns trigger language plpgsql as $$
 declare total int;
