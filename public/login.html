@@ -128,10 +128,10 @@
 
         <form id="otpForm" class="hidden">
           <label>
-            Verification code (OTP)
-            <input id="otpInput" class="otp-input" type="text" inputmode="numeric" autocomplete="one-time-code" minlength="4" maxlength="12" placeholder="123456" required>
+            Numeric OTP code
+            <input id="otpInput" class="otp-input" type="text" inputmode="numeric" pattern="[0-9]{4,10}" autocomplete="one-time-code" minlength="4" maxlength="10" placeholder="000000" required>
           </label>
-          <button id="otpSubmitBtn" class="submit-btn" type="submit">Verify &amp; Continue</button>
+          <button id="otpSubmitBtn" class="submit-btn" type="submit">Verify OTP</button>
           <div class="otp-actions">
             <button type="button" id="otpResendBtn" class="inline-link">Resend OTP</button>
             <button type="button" id="otpBackBtn" class="inline-link">← Change email</button>

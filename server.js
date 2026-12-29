@@ -345,8 +345,8 @@ export function createApp({
     if (!EMAIL_RE.test(email) || email.length > 160) {
       return res.status(400).json({ error: 'Enter a valid email address' });
     }
-    if (!/^[A-Za-z0-9]{4,12}$/.test(token)) {
-      return res.status(400).json({ error: 'Enter the verification OTP code from your email' });
+    if (!/^\d{4,10}$/.test(token)) {
+      return res.status(400).json({ error: 'Enter the numeric OTP code sent to your email' });
     }
 
     let result = await createAuthClient().auth.verifyOtp({
@@ -381,35 +381,6 @@ export function createApp({
       ok: true,
       user: serializeUser(verifiedUser, adminEmails),
       redirectTo: requestedRole === 'admin' || userIsAdmin ? '/admin.html' : '/',
-    });
-  }));
-
-  app.post('/api/auth/complete-link', asyncHandler(async (req, res) => {
-    const accessToken = String(req.body?.accessToken ?? '').trim();
-    const refreshToken = String(req.body?.refreshToken ?? '').trim();
-    const expiresIn = Number(req.body?.expiresIn) || 3600;
-
-    if (!accessToken || !refreshToken) {
-      return res.status(400).json({ error: 'Missing confirmation session tokens' });
-    }
-
-    const { data, error } = await db.auth.getUser(accessToken);
-    if (error || !data?.user) {
-      return res.status(401).json({ error: 'Confirmation link expired. Please sign in.' });
-    }
-
-    const verifiedUser = await finalizeAdminIntent(data.user);
-    setSessionCookies(req, res, {
-      access_token: accessToken,
-      refresh_token: refreshToken,
-      expires_in: expiresIn,
-    });
-
-    const userIsAdmin = isAdminUser(verifiedUser, adminEmails);
-    res.json({
-      ok: true,
-      user: serializeUser(verifiedUser, adminEmails),
-      redirectTo: userIsAdmin ? '/admin.html' : '/',
     });
   }));
 

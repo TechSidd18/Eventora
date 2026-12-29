@@ -138,8 +138,8 @@ function renderForm() {
   $('backToSignInLink').classList.toggle('hidden', !(isForgot || isOtpLogin));
 
   if (isVerifyOtp) {
-    $('formHeading').textContent = 'Check your email';
-    $('formSub').textContent = `Enter the OTP sent to ${state.pendingEmail} (or click the link in the email)`;
+    $('formHeading').textContent = 'Enter email OTP';
+    $('formSub').textContent = `Enter the numeric OTP sent to ${state.pendingEmail}`;
   } else if (isRecovery) {
     $('formHeading').textContent = 'Set a new password';
     $('formSub').textContent = 'Enter a new password for your account';
@@ -191,19 +191,17 @@ function showAuthFlow() {
 }
 
 function handleRedirectHash() {
-  if (!window.location.hash) return { recovery: false, linkTokens: null };
+  if (!window.location.hash) return false;
   const hashParams = new URLSearchParams(window.location.hash.slice(1));
   const type = hashParams.get('type');
   const accessToken = hashParams.get('access_token');
-  const refreshToken = hashParams.get('refresh_token');
-  const expiresIn = hashParams.get('expires_in');
   const errDesc = hashParams.get('error_description');
 
   window.history.replaceState(null, '', window.location.pathname + window.location.search);
 
   if (errDesc) {
     setMessage(errDesc.replace(/\+/g, ' '), 'error');
-    return { recovery: false, linkTokens: null };
+    return false;
   }
 
   if (type === 'recovery' && accessToken) {
@@ -211,17 +209,9 @@ function handleRedirectHash() {
     state.recoveryToken = accessToken;
     renderForm();
     setMessage('Reset link verified. Enter your new password below.', 'info');
-    return { recovery: true, linkTokens: null };
+    return true;
   }
-
-  if (accessToken && refreshToken) {
-    return { recovery: false, linkTokens: { accessToken, refreshToken, expiresIn } };
-  }
-
-  if (type === 'signup') {
-    setMessage('Email confirmed! Sign in below to continue.', 'ok');
-  }
-  return { recovery: false, linkTokens: null };
+  return false;
 }
 
 async function postJson(url, payload) {
@@ -265,6 +255,9 @@ document.querySelectorAll('.toggle-vis').forEach((btn) => {
 });
 
 $('passwordInput').addEventListener('input', updateStrength);
+$('otpInput').addEventListener('input', (ev) => {
+  ev.target.value = ev.target.value.replace(/\D/g, '');
+});
 
 $('otpLoginToggle').addEventListener('click', () => {
   state.mode = 'otp-login';
@@ -434,7 +427,7 @@ $('otpForm').addEventListener('submit', async (ev) => {
   } finally {
     state.busy = false;
     $('otpSubmitBtn').disabled = false;
-    $('otpSubmitBtn').textContent = 'Verify & Continue';
+    $('otpSubmitBtn').textContent = 'Verify OTP';
   }
 });
 
@@ -486,27 +479,9 @@ $('switchAccountBtn').addEventListener('click', async () => {
 });
 
 async function init() {
-  const { recovery, linkTokens } = handleRedirectHash();
-  if (params.get('confirmed') === '1' && !linkTokens) {
-    setMessage('Email confirmed! Sign in below to continue.', 'ok');
-  }
-
+  const isRecovery = handleRedirectHash();
   renderForm();
-  if (recovery) return;
-
-  if (linkTokens) {
-    setMessage('Completing sign in...', 'info');
-    try {
-      const { ok, data } = await postJson('/api/auth/complete-link', linkTokens);
-      if (ok) {
-        window.location.assign(nextPath || data.redirectTo || '/');
-        return;
-      }
-      setMessage(data.error || 'Email confirmed! Please sign in.', 'info');
-    } catch {
-      setMessage('Email confirmed! Please sign in.', 'info');
-    }
-  }
+  if (isRecovery) return;
 
   try {
     const res = await fetch('/api/auth/session');
