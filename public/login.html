@@ -36,7 +36,6 @@
         <p id="alreadyHint" class="msg msg-error hidden"></p>
         <div class="already-actions">
           <a id="goDashboardLink" href="/" class="btn">Continue</a>
-          <a id="goAdminLink" href="/admin.html" class="btn btn-indigo hidden">Organiser Panel</a>
           <button id="switchAccountBtn" type="button" class="btn-secondary">Sign out</button>
         </div>
       </div>
@@ -47,21 +46,6 @@
           <p id="formSub" class="auth-sub">Sign in to your Eventora account</p>
         </div>
 
-        <div id="roleSwitch" class="segmented" role="tablist" aria-label="Account role">
-          <button type="button" class="seg-btn active" data-role="attendee" role="tab" aria-selected="true">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
-            </svg>
-            <span>Participant</span>
-          </button>
-          <button type="button" class="seg-btn" data-role="admin" role="tab" aria-selected="false">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/>
-            </svg>
-            <span>Organiser</span>
-          </button>
-        </div>
-
         <div id="modeTabs" class="tabs" role="tablist" aria-label="Authentication mode">
           <button type="button" class="tab-btn active" data-mode="login" role="tab" aria-selected="true">Sign In</button>
           <button type="button" id="signupTabBtn" class="tab-btn" data-mode="signup" role="tab" aria-selected="false">Create Account</button>
@@ -69,7 +53,7 @@
 
         <div id="authMsg" class="msg" role="status" aria-live="polite"></div>
         <div id="resendWrap" class="hidden" style="margin-bottom: .95rem;">
-          <button type="button" id="resendBtn" class="btn-secondary btn-sm">Resend confirmation email</button>
+          <button type="button" id="resendBtn" class="btn-secondary btn-sm">Send verification OTP</button>
         </div>
 
         <form id="authForm">
@@ -118,22 +102,24 @@
             </div>
           </label>
 
-          <label id="adminKeyField" class="hidden">
-            Organiser access key
-            <div class="input-box has-toggle">
-              <svg class="field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/>
-              </svg>
-              <input id="adminKeyInput" name="adminKey" type="password" autocomplete="off" placeholder="Enter organiser key">
-              <button type="button" class="toggle-vis" data-target="adminKeyInput" aria-pressed="false" aria-label="Show organiser access key"></button>
-            </div>
-          </label>
-
           <button id="submitBtn" class="submit-btn" type="submit">Sign In</button>
 
           <div id="authFooterLinks" class="auth-footer-links">
+            <button type="button" id="otpLoginToggle" class="inline-link">Sign in with Email OTP</button>
             <button type="button" id="forgotLink" class="inline-link">Forgot password?</button>
             <button type="button" id="backToSignInLink" class="inline-link hidden">← Back to Sign In</button>
+          </div>
+        </form>
+
+        <form id="otpForm" class="hidden">
+          <label>
+            Verification code (OTP)
+            <input id="otpInput" class="otp-input" type="text" inputmode="numeric" autocomplete="one-time-code" minlength="4" maxlength="12" placeholder="123456" required>
+          </label>
+          <button id="otpSubmitBtn" class="submit-btn" type="submit">Verify &amp; Continue</button>
+          <div class="otp-actions">
+            <button type="button" id="otpResendBtn" class="inline-link">Resend OTP</button>
+            <button type="button" id="otpBackBtn" class="inline-link">← Change email</button>
           </div>
         </form>
 

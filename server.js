@@ -13,7 +13,6 @@ import {
   parseCookies,
   serializeUser,
   setSessionCookies,
-  verifyAdminKey,
 } from './lib/auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -105,7 +104,6 @@ function describeDbError(error, fallback) {
 export function createApp({
   db,
   createAuthClient,
-  adminKey = '',
   adminEmails = new Set(),
   port = 3000,
   rateLimitOptions,
@@ -176,7 +174,6 @@ export function createApp({
   app.post('/api/auth/login', rateLimit('login'), asyncHandler(async (req, res) => {
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
-    const requestedRole = req.body?.role === 'admin' ? 'admin' : 'attendee';
 
     if (!EMAIL_RE.test(email) || email.length > 160 || !password) {
       return res.status(400).json({ error: 'Enter a valid email and password' });
@@ -186,7 +183,7 @@ export function createApp({
     if (error) {
       if (error.code === 'email_not_confirmed' || /not confirmed/i.test(error.message || '')) {
         return res.status(403).json({
-          error: 'Please confirm your email address before signing in.',
+          error: 'Please verify your email with the OTP code sent to your inbox.',
           code: 'email_not_confirmed',
         });
       }
@@ -197,18 +194,12 @@ export function createApp({
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    const userIsAdmin = isAdminUser(data.user, adminEmails);
-    if (requestedRole === 'admin' && !userIsAdmin) {
-      return res.status(403).json({
-        error: 'This account does not have organiser privileges. Activate organiser access with the organiser key or sign in as an attendee.',
-      });
-    }
-
     setSessionCookies(req, res, data.session);
+    const userIsAdmin = isAdminUser(data.user, adminEmails);
     res.json({
       ok: true,
       user: serializeUser(data.user, adminEmails),
-      redirectTo: requestedRole === 'admin' || userIsAdmin ? '/admin.html' : '/',
+      redirectTo: userIsAdmin ? '/admin.html' : '/',
     });
   }));
 
@@ -217,8 +208,6 @@ export function createApp({
     const rollNo = String(req.body?.rollNo ?? '').trim();
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
-    const role = req.body?.role === 'admin' ? 'admin' : 'attendee';
-    const providedAdminKey = String(req.body?.adminKey ?? '');
 
     if (!name || name.length > 80) {
       return res.status(400).json({ error: 'Enter your full name (up to 80 characters)' });
@@ -231,66 +220,6 @@ export function createApp({
     }
     if (password.length < 8 || password.length > 128) {
       return res.status(400).json({ error: 'Password must be between 8 and 128 characters' });
-    }
-
-    if (role === 'admin') {
-      if (!adminKey) {
-        return res.status(403).json({ error: 'Organiser registration is disabled because ADMIN_KEY is not set on the server' });
-      }
-      if (!verifyAdminKey(adminKey, providedAdminKey)) {
-        return res.status(403).json({ error: 'Invalid organiser access key' });
-      }
-
-      const { error: createErr } = await db.auth.admin.createUser({
-        email,
-        password,
-        email_confirm: true,
-        user_metadata: { name },
-        app_metadata: { role: 'admin' },
-      });
-
-      if (createErr) {
-        const alreadyExists = createErr.code === 'email_exists'
-          || /already.*(registered|exists)/i.test(createErr.message || '');
-
-        if (!alreadyExists) {
-          return res.status(400).json({ error: createErr.message || 'Could not create organiser account' });
-        }
-
-        // Only elevate an existing account after proving ownership of its password.
-        const { data: existingSignIn, error: existingErr } = await createAuthClient().auth.signInWithPassword({
-          email,
-          password,
-        });
-        if (existingErr || !existingSignIn?.user) {
-          return res.status(401).json({
-            error: 'An account with this email already exists and the password did not match',
-          });
-        }
-
-        const { error: updateErr } = await db.auth.admin.updateUserById(existingSignIn.user.id, {
-          app_metadata: { ...(existingSignIn.user.app_metadata || {}), role: 'admin' },
-          user_metadata: { ...(existingSignIn.user.user_metadata || {}), name },
-        });
-        if (updateErr) {
-          return res.status(500).json({ error: 'Could not activate organiser privileges' });
-        }
-      }
-
-      const { data: sessionData, error: signInErr } = await createAuthClient().auth.signInWithPassword({
-        email,
-        password,
-      });
-      if (signInErr || !sessionData?.session || !sessionData?.user) {
-        return res.status(500).json({ error: 'Organiser account created, please sign in' });
-      }
-
-      setSessionCookies(req, res, sessionData.session);
-      return res.status(201).json({
-        ok: true,
-        user: serializeUser(sessionData.user, adminEmails),
-        redirectTo: '/admin.html',
-      });
     }
 
     const emailRedirectTo = `${getOriginUrl(req, port)}/login.html?confirmed=1`;
@@ -310,24 +239,90 @@ export function createApp({
     if (data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
       return res.status(202).json({
         ok: true,
-        requiresEmailConfirmation: true,
-        message: 'If this email is not already registered, check your inbox for a confirmation link before signing in.',
+        requiresOtp: true,
+        otpType: 'signup',
+        email,
+        message: 'If this email is not registered yet, check your inbox for the verification OTP.',
       });
     }
 
     if (data?.session && data?.user) {
       setSessionCookies(req, res, data.session);
+      const userIsAdmin = isAdminUser(data.user, adminEmails);
       return res.status(201).json({
         ok: true,
         user: serializeUser(data.user, adminEmails),
-        redirectTo: '/',
+        redirectTo: userIsAdmin ? '/admin.html' : '/',
       });
     }
 
     res.status(202).json({
       ok: true,
-      requiresEmailConfirmation: true,
-      message: 'Account created! Check your email for a confirmation link before signing in.',
+      requiresOtp: true,
+      otpType: 'signup',
+      email,
+      message: 'Verification OTP sent to your email. Enter the code below to confirm your account.',
+    });
+  }));
+
+  app.post('/api/auth/send-otp', rateLimit('send-otp'), asyncHandler(async (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    if (!EMAIL_RE.test(email) || email.length > 160) {
+      return res.status(400).json({ error: 'Enter a valid email address' });
+    }
+
+    await createAuthClient().auth.signInWithOtp({
+      email,
+      options: {
+        shouldCreateUser: false,
+        emailRedirectTo: `${getOriginUrl(req, port)}/login.html`,
+      },
+    }).catch(() => {});
+
+    res.json({
+      ok: true,
+      otpType: 'email',
+      email,
+      message: 'If an account exists for this email, a sign-in OTP has been sent to your inbox.',
+    });
+  }));
+
+  app.post('/api/auth/verify-otp', rateLimit('verify-otp'), asyncHandler(async (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const token = String(req.body?.token ?? '').trim();
+    const requestedType = req.body?.type === 'signup' ? 'signup' : 'email';
+
+    if (!EMAIL_RE.test(email) || email.length > 160) {
+      return res.status(400).json({ error: 'Enter a valid email address' });
+    }
+    if (!/^[A-Za-z0-9]{4,12}$/.test(token)) {
+      return res.status(400).json({ error: 'Enter the verification OTP code from your email' });
+    }
+
+    let result = await createAuthClient().auth.verifyOtp({
+      email,
+      token,
+      type: requestedType,
+    });
+
+    if ((result.error || !result.data?.session) && requestedType === 'signup') {
+      result = await createAuthClient().auth.verifyOtp({
+        email,
+        token,
+        type: 'email',
+      });
+    }
+
+    if (result.error || !result.data?.session || !result.data?.user) {
+      return res.status(400).json({ error: 'Invalid or expired OTP code. Please try again.' });
+    }
+
+    setSessionCookies(req, res, result.data.session);
+    const userIsAdmin = isAdminUser(result.data.user, adminEmails);
+    res.json({
+      ok: true,
+      user: serializeUser(result.data.user, adminEmails),
+      redirectTo: userIsAdmin ? '/admin.html' : '/',
     });
   }));
 
@@ -564,6 +559,70 @@ export function createApp({
     res.json({ ok: true });
   }));
 
+  app.get('/api/admin/organisers', requireAdmin, asyncHandler(async (req, res) => {
+    const { data, error } = await db.auth.admin.listUsers({ perPage: 200 });
+    if (error) return res.status(500).json({ error: 'Could not load organisers' });
+    const organisers = (data?.users || [])
+      .filter((u) => isAdminUser(u, adminEmails))
+      .map((u) => ({
+        id: u.id,
+        email: u.email,
+        name: u.user_metadata?.name || u.email?.split('@')[0] || 'Organiser',
+        source: adminEmails.has((u.email || '').toLowerCase()) ? 'env' : 'panel',
+      }));
+    res.json(organisers);
+  }));
+
+  app.post('/api/admin/organisers', requireAdmin, asyncHandler(async (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    if (!EMAIL_RE.test(email) || email.length > 160) {
+      return res.status(400).json({ error: 'Enter a valid email address' });
+    }
+
+    const { data, error } = await db.auth.admin.listUsers({ perPage: 200 });
+    if (error) return res.status(500).json({ error: 'Could not look up users' });
+
+    const target = (data?.users || []).find((u) => (u.email || '').toLowerCase() === email);
+    if (!target) {
+      return res.status(404).json({ error: 'No registered user found with this email. Ask them to sign up first.' });
+    }
+
+    const { error: updateErr } = await db.auth.admin.updateUserById(target.id, {
+      app_metadata: { ...(target.app_metadata || {}), role: 'admin' },
+    });
+    if (updateErr) return res.status(500).json({ error: 'Could not grant organiser access' });
+
+    res.json({
+      ok: true,
+      organiser: {
+        id: target.id,
+        email: target.email,
+        name: target.user_metadata?.name || target.email?.split('@')[0] || 'Organiser',
+        source: adminEmails.has(email) ? 'env' : 'panel',
+      },
+    });
+  }));
+
+  app.delete('/api/admin/organisers/:id', requireAdmin, asyncHandler(async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!id) return res.status(400).json({ error: 'Invalid user ID' });
+    if (id === req.user.id) {
+      return res.status(400).json({ error: 'You cannot remove your own organiser access' });
+    }
+
+    const { data, error } = await db.auth.admin.getUserById(id);
+    if (error || !data?.user) return res.status(404).json({ error: 'User not found' });
+    if (adminEmails.has((data.user.email || '').toLowerCase())) {
+      return res.status(400).json({ error: 'This email is configured via ADMIN_EMAILS in .env' });
+    }
+
+    const { error: updateErr } = await db.auth.admin.updateUserById(id, {
+      app_metadata: { ...(data.user.app_metadata || {}), role: 'attendee' },
+    });
+    if (updateErr) return res.status(500).json({ error: 'Could not revoke organiser access' });
+    res.json({ ok: true });
+  }));
+
   app.use((err, req, res, next) => {
     if (err?.type === 'entity.parse.failed') {
       return res.status(400).json({ error: 'Invalid JSON request body' });
@@ -584,7 +643,6 @@ if (isMainModule) {
   const {
     SUPABASE_URL,
     SUPABASE_SERVICE_KEY,
-    ADMIN_KEY = '',
     ADMIN_EMAILS = '',
     PORT = 3000,
   } = process.env;
@@ -604,7 +662,6 @@ if (isMainModule) {
   const app = createApp({
     db,
     createAuthClient,
-    adminKey: String(ADMIN_KEY).trim(),
     adminEmails: parseAdminEmails(ADMIN_EMAILS),
     port: PORT,
   });

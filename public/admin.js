@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 
+let currentUser = null;
 let events = [];
 let selectedEventId = null;
 let selectedAttendees = [];
@@ -252,8 +253,83 @@ async function loadEvents({ selectId } = {}) {
   }
 }
 
-$('openCreateToggle').onclick = () => $('createDrawer').classList.toggle('hidden');
+$('openCreateToggle').onclick = () => {
+  $('teamDrawer').classList.add('hidden');
+  $('createDrawer').classList.toggle('hidden');
+};
 $('closeCreateBtn').onclick = () => $('createDrawer').classList.add('hidden');
+
+$('openTeamToggle').onclick = async () => {
+  $('createDrawer').classList.add('hidden');
+  $('teamDrawer').classList.toggle('hidden');
+  if (!$('teamDrawer').classList.contains('hidden')) await loadOrganisers();
+};
+$('closeTeamBtn').onclick = () => $('teamDrawer').classList.add('hidden');
+
+async function loadOrganisers() {
+  const res = await fetch('/api/admin/organisers');
+  const rows = await res.json().catch(() => []);
+  if (!res.ok) {
+    setMsg(rows.error || 'Could not load organisers', 'error');
+    return;
+  }
+  $('organisersList').replaceChildren(...rows.map((org) => {
+    const li = document.createElement('li');
+    const left = document.createElement('div');
+    left.append(el('strong', org.name), el('span', ` (${org.email})`, 'event-meta'));
+    const right = document.createElement('div');
+    if (org.id === currentUser?.id) {
+      right.append(el('span', 'You', 'status-pill status-open'));
+    } else if (org.source === 'env') {
+      right.append(el('span', 'Configured in .env', 'status-pill status-full'));
+    } else {
+      const rm = el('button', 'Remove', 'btn-danger btn-sm');
+      rm.type = 'button';
+      rm.onclick = async () => {
+        rm.disabled = true;
+        const r = await fetch(`/api/admin/organisers/${encodeURIComponent(org.id)}`, { method: 'DELETE' });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          setMsg(d.error || 'Could not remove organiser', 'error');
+          rm.disabled = false;
+          return;
+        }
+        setMsg(`Removed organiser access for ${org.email}.`, 'info');
+        await loadOrganisers();
+      };
+      right.append(rm);
+    }
+    li.append(left, right);
+    return li;
+  }));
+}
+
+$('addOrganiserForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const email = $('organiserEmailInput').value.trim();
+  if (!email) return;
+  $('addOrganiserBtn').disabled = true;
+  setMsg('');
+  try {
+    const res = await fetch('/api/admin/organisers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setMsg(data.error || 'Could not add organiser', 'error');
+      return;
+    }
+    $('organiserEmailInput').value = '';
+    setMsg(`Granted organiser access to ${data.organiser.email}.`, 'ok');
+    await loadOrganisers();
+  } catch {
+    setMsg('Network error adding organiser.', 'error');
+  } finally {
+    $('addOrganiserBtn').disabled = false;
+  }
+};
 
 $('createForm').onsubmit = async (ev) => {
   ev.preventDefault();
@@ -394,6 +470,7 @@ async function init() {
       window.location.assign('/login.html?role=admin&next=/admin.html');
       return;
     }
+    currentUser = user;
     renderNavAndAccount(user);
     if (user.role !== 'admin') {
       $('deniedText').textContent = `You are signed in as ${user.email} (Participant). Sign in with an organiser account to manage events and view participant details.`;

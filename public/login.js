@@ -38,9 +38,9 @@ function eyeIcon(open) {
 }
 
 const state = {
-  role: 'attendee',
-  mode: 'login',
+  mode: 'login', // 'login' | 'signup' | 'otp-login' | 'verify-otp' | 'forgot' | 'recovery'
   pendingEmail: '',
+  otpType: 'signup',
   recoveryToken: '',
   busy: false,
 };
@@ -53,7 +53,6 @@ function sanitizeNext(raw) {
 
 const params = new URLSearchParams(window.location.search);
 const nextPath = sanitizeNext(params.get('next'));
-if (params.get('role') === 'admin') state.role = 'admin';
 if (params.get('mode') === 'signup') state.mode = 'signup';
 
 function setMessage(text, type = 'info') {
@@ -95,15 +94,11 @@ function updateStrength() {
 
 function renderForm() {
   const isSignup = state.mode === 'signup';
+  const isOtpLogin = state.mode === 'otp-login';
+  const isVerifyOtp = state.mode === 'verify-otp';
   const isForgot = state.mode === 'forgot';
   const isRecovery = state.mode === 'recovery';
-  const isAdmin = state.role === 'admin';
-
-  document.querySelectorAll('[data-role]').forEach((btn) => {
-    const active = btn.dataset.role === state.role;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-selected', String(active));
-  });
+  const showTabs = state.mode === 'login' || state.mode === 'signup';
 
   document.querySelectorAll('[data-mode]').forEach((btn) => {
     const active = btn.dataset.mode === state.mode;
@@ -111,49 +106,46 @@ function renderForm() {
     btn.setAttribute('aria-selected', String(active));
   });
 
-  $('signupTabBtn').textContent = isAdmin ? 'Activate Organiser' : 'Create Account';
-
-  $('roleSwitch').classList.toggle('hidden', isRecovery || isForgot);
-  $('modeTabs').classList.toggle('hidden', isRecovery || isForgot);
-  $('authForm').classList.toggle('hidden', isRecovery);
+  $('modeTabs').classList.toggle('hidden', !showTabs);
+  $('authForm').classList.toggle('hidden', isVerifyOtp || isRecovery);
+  $('otpForm').classList.toggle('hidden', !isVerifyOtp);
   $('resetForm').classList.toggle('hidden', !isRecovery);
 
   $('nameField').classList.toggle('hidden', !isSignup);
   $('nameInput').required = isSignup;
+  $('rollField').classList.toggle('hidden', !isSignup);
 
-  const showRollOnSignup = isSignup && !isAdmin;
-  $('rollField').classList.toggle('hidden', !showRollOnSignup);
-
-  $('passwordField').classList.toggle('hidden', isForgot);
-  $('passwordInput').required = !isForgot;
+  const hidePassword = isOtpLogin || isForgot;
+  $('passwordField').classList.toggle('hidden', hidePassword);
+  $('passwordInput').required = !hidePassword;
   $('passwordInput').autocomplete = isSignup ? 'new-password' : 'current-password';
 
-  const needsAdminKey = isAdmin && isSignup;
-  $('adminKeyField').classList.toggle('hidden', !needsAdminKey);
-  $('adminKeyInput').required = needsAdminKey;
-
+  $('otpLoginToggle').classList.toggle('hidden', state.mode !== 'login');
   $('forgotLink').classList.toggle('hidden', state.mode !== 'login');
-  $('backToSignInLink').classList.toggle('hidden', !isForgot);
+  $('backToSignInLink').classList.toggle('hidden', !(isForgot || isOtpLogin));
 
-  if (isRecovery) {
+  if (isVerifyOtp) {
+    $('formHeading').textContent = 'Check your email';
+    $('formSub').textContent = `Enter the OTP sent to ${state.pendingEmail}`;
+  } else if (isRecovery) {
     $('formHeading').textContent = 'Set a new password';
     $('formSub').textContent = 'Enter a new password for your account';
   } else if (isForgot) {
     $('formHeading').textContent = 'Reset password';
     $('formSub').textContent = 'We will send a reset link to your email';
     $('submitBtn').textContent = 'Send Reset Link';
-  } else if (isAdmin) {
-    $('formHeading').textContent = isSignup ? 'Activate organiser' : 'Organiser sign in';
-    $('formSub').textContent = isSignup
-      ? 'Use the organiser access key to continue'
-      : 'Sign in to manage events';
-    $('submitBtn').textContent = isSignup ? 'Create Organiser Account' : 'Sign In';
+  } else if (isOtpLogin) {
+    $('formHeading').textContent = 'Sign in with OTP';
+    $('formSub').textContent = 'We will email a one-time verification code';
+    $('submitBtn').textContent = 'Send OTP';
+  } else if (isSignup) {
+    $('formHeading').textContent = 'Create account';
+    $('formSub').textContent = 'Verify your email with an OTP to get started';
+    $('submitBtn').textContent = 'Create Account & Send OTP';
   } else {
-    $('formHeading').textContent = isSignup ? 'Create account' : 'Welcome back';
-    $('formSub').textContent = isSignup
-      ? 'Sign up to get started with Eventora'
-      : 'Sign in to your Eventora account';
-    $('submitBtn').textContent = isSignup ? 'Create Account' : 'Sign In';
+    $('formHeading').textContent = 'Welcome back';
+    $('formSub').textContent = 'Sign in to your Eventora account';
+    $('submitBtn').textContent = 'Sign In';
   }
 
   updateStrength();
@@ -171,7 +163,6 @@ function showSignedInPanel(user) {
   $('sessionRole').textContent = user.role === 'admin' ? 'Organiser' : 'Participant';
   $('goDashboardLink').href = user.role === 'admin' ? '/admin.html' : '/';
   $('goDashboardLink').textContent = user.role === 'admin' ? 'Open Organiser Panel' : 'Open Events Dashboard';
-  $('goAdminLink').classList.add('hidden');
   $('alreadySignedIn').classList.remove('hidden');
   $('authFlow').classList.add('hidden');
 }
@@ -205,7 +196,7 @@ function handleRedirectHash() {
   }
 
   if (type === 'signup') {
-    setMessage('Your email has been confirmed! Sign in below to continue.', 'ok');
+    setMessage('Email confirmed! Sign in below to continue.', 'ok');
   }
   return false;
 }
@@ -219,15 +210,6 @@ async function postJson(url, payload) {
   const data = await res.json().catch(() => ({}));
   return { ok: res.ok, status: res.status, data };
 }
-
-document.querySelectorAll('[data-role]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    state.role = btn.dataset.role;
-    setMessage('');
-    toggleResend(false);
-    renderForm();
-  });
-});
 
 document.querySelectorAll('[data-mode]').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -252,6 +234,13 @@ document.querySelectorAll('.toggle-vis').forEach((btn) => {
 
 $('passwordInput').addEventListener('input', updateStrength);
 
+$('otpLoginToggle').addEventListener('click', () => {
+  state.mode = 'otp-login';
+  setMessage('');
+  toggleResend(false);
+  renderForm();
+});
+
 $('forgotLink').addEventListener('click', () => {
   state.mode = 'forgot';
   setMessage('');
@@ -271,13 +260,42 @@ $('resendBtn').addEventListener('click', async () => {
   $('resendBtn').disabled = true;
   try {
     const { ok, data } = await postJson('/api/auth/resend-confirmation', { email: state.pendingEmail });
-    setMessage(data.message || data.error || 'Confirmation email requested.', ok ? 'ok' : 'error');
-    if (ok) toggleResend(false);
+    if (ok) {
+      toggleResend(false);
+      state.otpType = 'signup';
+      state.mode = 'verify-otp';
+      renderForm();
+      setMessage(data.message || 'Verification OTP sent. Enter it below.', 'ok');
+      $('otpInput').focus();
+    } else {
+      setMessage(data.error || 'Could not send OTP.', 'error');
+    }
   } catch {
-    setMessage('Network error while resending email.', 'error');
+    setMessage('Network error while sending OTP.', 'error');
   } finally {
     $('resendBtn').disabled = false;
   }
+});
+
+$('otpResendBtn').addEventListener('click', async () => {
+  if (!state.pendingEmail || state.busy) return;
+  $('otpResendBtn').disabled = true;
+  try {
+    const endpoint = state.otpType === 'signup' ? '/api/auth/resend-confirmation' : '/api/auth/send-otp';
+    const { ok, data } = await postJson(endpoint, { email: state.pendingEmail });
+    setMessage(data.message || data.error || 'OTP resent.', ok ? 'ok' : 'error');
+  } catch {
+    setMessage('Network error while resending OTP.', 'error');
+  } finally {
+    $('otpResendBtn').disabled = false;
+  }
+});
+
+$('otpBackBtn').addEventListener('click', () => {
+  state.mode = state.otpType === 'signup' ? 'signup' : 'otp-login';
+  $('otpInput').value = '';
+  setMessage('');
+  renderForm();
 });
 
 $('authForm').addEventListener('submit', async (ev) => {
@@ -288,7 +306,6 @@ $('authForm').addEventListener('submit', async (ev) => {
   const password = $('passwordInput').value;
   const name = $('nameInput').value.trim();
   const rollNo = $('rollInput').value.trim();
-  const adminKey = $('adminKeyInput').value;
 
   state.busy = true;
   const prevLabel = $('submitBtn').textContent;
@@ -304,10 +321,26 @@ $('authForm').addEventListener('submit', async (ev) => {
       return;
     }
 
+    if (state.mode === 'otp-login') {
+      const { ok, data } = await postJson('/api/auth/send-otp', { email });
+      if (!ok) {
+        setMessage(data.error || 'Could not send OTP.', 'error');
+        return;
+      }
+      state.pendingEmail = email;
+      state.otpType = 'email';
+      state.mode = 'verify-otp';
+      $('otpInput').value = '';
+      renderForm();
+      setMessage(data.message, 'info');
+      $('otpInput').focus();
+      return;
+    }
+
     const endpoint = state.mode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
     const payload = state.mode === 'signup'
-      ? { name, rollNo, email, password, role: state.role, adminKey }
-      : { email, password, role: state.role };
+      ? { name, rollNo, email, password }
+      : { email, password };
 
     const { ok, data } = await postJson(endpoint, payload);
 
@@ -319,11 +352,14 @@ $('authForm').addEventListener('submit', async (ev) => {
       return;
     }
 
-    if (data.requiresEmailConfirmation) {
-      setMessage(data.message, 'ok');
-      state.mode = 'login';
-      $('passwordInput').value = '';
+    if (data.requiresOtp) {
+      state.pendingEmail = data.email || email;
+      state.otpType = data.otpType || 'signup';
+      state.mode = 'verify-otp';
+      $('otpInput').value = '';
       renderForm();
+      setMessage(data.message, 'ok');
+      $('otpInput').focus();
       return;
     }
 
@@ -336,6 +372,36 @@ $('authForm').addEventListener('submit', async (ev) => {
     $('submitBtn').disabled = false;
     if (state.mode !== 'recovery') renderForm();
     else $('submitBtn').textContent = prevLabel;
+  }
+});
+
+$('otpForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  if (state.busy) return;
+
+  const token = $('otpInput').value.trim();
+  state.busy = true;
+  $('otpSubmitBtn').disabled = true;
+  $('otpSubmitBtn').textContent = 'Verifying...';
+  setMessage('');
+
+  try {
+    const { ok, data } = await postJson('/api/auth/verify-otp', {
+      email: state.pendingEmail,
+      token,
+      type: state.otpType,
+    });
+    if (!ok) {
+      setMessage(data.error || 'Invalid or expired OTP', 'error');
+      return;
+    }
+    window.location.assign(nextPath || data.redirectTo || '/');
+  } catch {
+    setMessage('Network error while verifying OTP.', 'error');
+  } finally {
+    state.busy = false;
+    $('otpSubmitBtn').disabled = false;
+    $('otpSubmitBtn').textContent = 'Verify & Continue';
   }
 });
 
@@ -389,7 +455,7 @@ $('switchAccountBtn').addEventListener('click', async () => {
 async function init() {
   const isRecovery = handleRedirectHash();
   if (params.get('confirmed') === '1') {
-    setMessage('Your email is confirmed! Sign in below to continue.', 'ok');
+    setMessage('Email confirmed! Sign in below to continue.', 'ok');
   }
 
   renderForm();
@@ -401,7 +467,7 @@ async function init() {
       const { user } = await res.json();
       if (user) {
         if (params.get('role') === 'admin' && user.role !== 'admin') {
-          $('alreadyHint').textContent = 'This participant account does not have organiser privileges. Sign out to switch or activate an organiser account.';
+          $('alreadyHint').textContent = 'This account does not have organiser access yet.';
           $('alreadyHint').classList.remove('hidden');
         }
         showSignedInPanel(user);

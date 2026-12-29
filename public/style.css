@@ -961,6 +961,22 @@ dialog::backdrop {
   font-size: .92rem;
 }
 
+.otp-input {
+  text-align: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: .28em;
+  padding: .85rem 1rem !important;
+}
+
+.otp-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: .95rem;
+}
+
 @media (max-width: 480px) {
   .login-card {
     padding: 1.6rem 1.35rem;

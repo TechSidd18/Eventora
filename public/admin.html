@@ -77,8 +77,21 @@
           </div>
         </div>
         <div class="nav-actions">
+          <button id="openTeamToggle" type="button" class="btn-secondary btn-sm">Organiser Team</button>
           <button id="openCreateToggle" type="button" class="btn btn-sm">+ New Event</button>
         </div>
+      </section>
+
+      <section id="teamDrawer" class="panel-card hidden" style="margin-bottom: 1.25rem;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: .75rem;">
+          <h2 style="margin: 0;">Organiser Team</h2>
+          <button id="closeTeamBtn" type="button" class="btn-secondary btn-sm">Close</button>
+        </div>
+        <form id="addOrganiserForm" style="display: flex; flex-wrap: wrap; gap: .6rem; margin-bottom: 1rem;">
+          <input id="organiserEmailInput" type="email" maxlength="160" placeholder="Enter registered user's email to grant organiser access" required style="flex: 1 1 260px; margin: 0;">
+          <button id="addOrganiserBtn" type="submit" class="btn-sm">Add Organiser</button>
+        </form>
+        <ul id="organisersList" class="attendee-list"></ul>
       </section>
 
       <section id="createDrawer" class="panel-card hidden" style="margin-bottom: 1.25rem;">

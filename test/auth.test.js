@@ -151,6 +151,14 @@ function createMockSupabase() {
           if (attrs.user_metadata) user.user_metadata = attrs.user_metadata;
           return { data: { user: structuredClone(user) }, error: null };
         },
+        async listUsers() {
+          return { data: { users: [...usersByEmail.values()].map((u) => structuredClone(u)) }, error: null };
+        },
+        async getUserById(id) {
+          const user = [...usersByEmail.values()].find((u) => u.id === id);
+          if (!user) return { data: { user: null }, error: { message: 'Not found' } };
+          return { data: { user: structuredClone(user) }, error: null };
+        },
         async signOut(jwt) {
           usersByToken.delete(jwt);
           return { data: null, error: null };
@@ -158,6 +166,8 @@ function createMockSupabase() {
       },
     },
   };
+
+  const pendingOtps = new Map();
 
   function createAuthClient() {
     return {
@@ -180,6 +190,7 @@ function createMockSupabase() {
           };
           usersByEmail.set(lower, user);
           if (requireConfirmationOnSignUp) {
+            pendingOtps.set(lower, '654321');
             return { data: { user: structuredClone(user), session: null }, error: null };
           }
           return { data: { user: structuredClone(user), session: makeSession(user) }, error: null };
@@ -194,6 +205,23 @@ function createMockSupabase() {
           }
           return { data: { user: structuredClone(user), session: makeSession(user) }, error: null };
         },
+        async signInWithOtp({ email }) {
+          const user = usersByEmail.get(email.toLowerCase());
+          if (!user) return { data: {}, error: { message: 'Signups not allowed for otp' } };
+          pendingOtps.set(email.toLowerCase(), '112233');
+          return { data: {}, error: null };
+        },
+        async verifyOtp({ email, token }) {
+          const lower = email.toLowerCase();
+          const user = usersByEmail.get(lower);
+          const expected = pendingOtps.get(lower);
+          if (!user || !expected || expected !== token) {
+            return { data: { user: null, session: null }, error: { message: 'Token has expired or is invalid' } };
+          }
+          pendingOtps.delete(lower);
+          user.confirmed = true;
+          return { data: { user: structuredClone(user), session: makeSession(user) }, error: null };
+        },
         async refreshSession({ refresh_token }) {
           refreshCallCount += 1;
           const user = refreshTokens.get(refresh_token);
@@ -201,7 +229,8 @@ function createMockSupabase() {
           refreshTokens.delete(refresh_token);
           return { data: { user: structuredClone(user), session: makeSession(user) }, error: null };
         },
-        async resend() {
+        async resend({ email }) {
+          if (email) pendingOtps.set(email.toLowerCase(), '654321');
           return { data: {}, error: null };
         },
         async resetPasswordForEmail() {
@@ -252,7 +281,7 @@ async function withServer(options, fn) {
   const app = createApp({
     db: mock.db,
     createAuthClient: mock.createAuthClient,
-    adminKey: 'super-secret-admin-key',
+    adminEmails: new Set(['admin@campus.edu']),
     rateLimitOptions: { windowMs: 60_000, max: 15 },
     ...options,
   });
@@ -317,7 +346,7 @@ test('attendee signup, login, session cookies, booking, cancellation, and logout
     assert.equal(loginHtmlRes.headers.get('x-frame-options'), 'DENY');
     const html = await loginHtmlRes.text();
     assert.match(html, /Sign in — Eventora/);
-    assert.doesNotMatch(html, /Attendee &amp; Organiser SSO|HTTP-Only Cookie|SEAT #14/);
+    assert.doesNotMatch(html, /Organiser access key|adminKeyInput|Attendee &amp; Organiser SSO|HTTP-Only Cookie|SEAT #14/);
 
     // 2. Unauthenticated booking is blocked
     const unauthBook = await fetch(`${baseUrl}/api/register`, {
@@ -396,17 +425,11 @@ test('attendee signup, login, session cookies, booking, cancellation, and logout
     });
     assert.equal(adminCreate.status, 403);
 
-    // 7. Attendee cannot log into organiser portal
-    const adminLoginAttempt = await fetch(`${baseUrl}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email: 'aarav@campus.edu',
-        password: 'password123',
-        role: 'admin',
-      }),
+    // 7. Attendee cannot access organiser team endpoints
+    const orgListAttempt = await fetch(`${baseUrl}/api/admin/organisers`, {
+      headers: { Cookie: cookieHeader(jar) },
     });
-    assert.equal(adminLoginAttempt.status, 403);
+    assert.equal(orgListAttempt.status, 403);
 
     // 8. Cancel registration & logout clear cookies
     const delRes = await fetch(`${baseUrl}/api/registrations/1`, {
@@ -427,9 +450,25 @@ test('attendee signup, login, session cookies, booking, cancellation, and logout
   });
 });
 
-test('organiser activation checks ADMIN_KEY, protects existing accounts, and unlocks admin endpoints', async () => {
+test('ADMIN_EMAILS allowlist and Organiser Team management control admin access without any key', async () => {
   await withServer({}, async ({ baseUrl }) => {
-    // Create attendee first
+    // Allowlisted organiser signs up and gets organiser access automatically
+    const orgSignup = await fetch(`${baseUrl}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Lead Organiser',
+        email: 'admin@campus.edu',
+        password: 'organiser-password',
+      }),
+    });
+    assert.equal(orgSignup.status, 201);
+    const orgData = await orgSignup.json();
+    assert.equal(orgData.user.role, 'admin');
+    assert.equal(orgData.redirectTo, '/admin.html');
+    const { jar } = extractCookies(orgSignup);
+
+    // Regular attendee signs up first
     const attSignup = await fetch(`${baseUrl}/api/auth/signup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -437,58 +476,40 @@ test('organiser activation checks ADMIN_KEY, protects existing accounts, and unl
         name: 'Meera',
         email: 'meera@campus.edu',
         password: 'correct-password',
-        role: 'attendee',
       }),
     });
     assert.equal(attSignup.status, 201);
+    assert.equal((await attSignup.json()).user.role, 'attendee');
 
-    // Wrong ADMIN_KEY fails
-    const badKey = await fetch(`${baseUrl}/api/auth/signup`, {
+    // Organiser grants organiser access to Meera via Admin Panel API
+    const addOrg = await fetch(`${baseUrl}/api/admin/organisers`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(jar) },
+      body: JSON.stringify({ email: 'meera@campus.edu' }),
+    });
+    assert.equal(addOrg.status, 200);
+    const added = await addOrg.json();
+    assert.equal(added.organiser.email, 'meera@campus.edu');
+
+    // Meera logs in and automatically routes to /admin.html
+    const meeraLogin = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: 'Meera',
-        email: 'meera@campus.edu',
-        password: 'correct-password',
-        role: 'admin',
-        adminKey: 'wrong-key',
-      }),
+      body: JSON.stringify({ email: 'meera@campus.edu', password: 'correct-password' }),
     });
-    assert.equal(badKey.status, 403);
+    assert.equal(meeraLogin.status, 200);
+    const meeraLoginData = await meeraLogin.json();
+    assert.equal(meeraLoginData.user.role, 'admin');
+    assert.equal(meeraLoginData.redirectTo, '/admin.html');
 
-    // Valid ADMIN_KEY with wrong existing password fails (prevents hijacking)
-    const wrongPass = await fetch(`${baseUrl}/api/auth/signup`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: 'Meera',
-        email: 'meera@campus.edu',
-        password: 'wrong-password',
-        role: 'admin',
-        adminKey: 'super-secret-admin-key',
-      }),
+    // Organiser revokes Meera's admin role
+    const revokeOrg = await fetch(`${baseUrl}/api/admin/organisers/${added.organiser.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: cookieHeader(jar) },
     });
-    assert.equal(wrongPass.status, 401);
+    assert.equal(revokeOrg.status, 200);
 
-    // Valid ADMIN_KEY + matching password promotes user and logs in as admin
-    const promoteRes = await fetch(`${baseUrl}/api/auth/signup`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: 'Meera',
-        email: 'meera@campus.edu',
-        password: 'correct-password',
-        role: 'admin',
-        adminKey: 'super-secret-admin-key',
-      }),
-    });
-    assert.equal(promoteRes.status, 201);
-    const promoteData = await promoteRes.json();
-    assert.equal(promoteData.user.role, 'admin');
-    assert.equal(promoteData.redirectTo, '/admin.html');
-    const { jar } = extractCookies(promoteRes);
-
-    // Admin can create an event, view attendees, and delete an event
+    // Admin can create, view, edit, and delete an event
     const createEv = await fetch(`${baseUrl}/api/events`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(jar) },
@@ -585,7 +606,7 @@ test('static pages, forgot/reset password, email confirmation, CSRF guard, and r
 
     mock.setRequireConfirmation(true);
 
-    // Unconfirmed signup returns 202 and sets no cookies
+    // Unconfirmed signup returns 202 requiresOtp and sets no cookies until OTP verified
     const signRes = await fetch(`${baseUrl}/api/auth/signup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -597,10 +618,11 @@ test('static pages, forgot/reset password, email confirmation, CSRF guard, and r
     });
     assert.equal(signRes.status, 202);
     const signData = await signRes.json();
-    assert.equal(signData.requiresEmailConfirmation, true);
+    assert.equal(signData.requiresOtp, true);
+    assert.equal(signData.otpType, 'signup');
     assert.equal(signRes.headers.getSetCookie().length, 0);
 
-    // Login before email confirmation returns 403 email_not_confirmed
+    // Login before email OTP verification returns 403 email_not_confirmed
     const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -609,6 +631,38 @@ test('static pages, forgot/reset password, email confirmation, CSRF guard, and r
     assert.equal(loginRes.status, 403);
     const loginErr = await loginRes.json();
     assert.equal(loginErr.code, 'email_not_confirmed');
+
+    // Wrong OTP fails, valid OTP confirms and sets session cookies
+    const badOtp = await fetch(`${baseUrl}/api/auth/verify-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'kabir@campus.edu', token: '000000', type: 'signup' }),
+    });
+    assert.equal(badOtp.status, 400);
+
+    const goodOtp = await fetch(`${baseUrl}/api/auth/verify-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'kabir@campus.edu', token: '654321', type: 'signup' }),
+    });
+    assert.equal(goodOtp.status, 200);
+    const otpData = await goodOtp.json();
+    assert.equal(otpData.user.email, 'kabir@campus.edu');
+    assert.ok(extractCookies(goodOtp).jar.ev_access_token);
+
+    // Passwordless Email OTP sign-in works too
+    const sendOtpRes = await fetch(`${baseUrl}/api/auth/send-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'kabir@campus.edu' }),
+    });
+    assert.equal(sendOtpRes.status, 200);
+    const verifyLoginOtp = await fetch(`${baseUrl}/api/auth/verify-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'kabir@campus.edu', token: '112233', type: 'email' }),
+    });
+    assert.equal(verifyLoginOtp.status, 200);
 
     // Cross-origin POST is blocked
     const csrfRes = await fetch(`${baseUrl}/api/auth/login`, {
