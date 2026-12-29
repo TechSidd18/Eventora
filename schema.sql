@@ -9,6 +9,7 @@ create table registrations (
   id bigint generated always as identity primary key,
   event_id bigint not null references events(id) on delete cascade,
   name text not null,
+  roll_no text not null default '',
   email text not null,
   created_at timestamptz default now(),
   unique (event_id, email)

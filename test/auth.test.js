@@ -31,12 +31,17 @@ function createMockSupabase() {
     const state = { filters: [], op: 'select', payload: null, singleMode: false };
     const builder = {
       select() {
-        if (state.op === 'insert') return builder;
+        if (state.op === 'insert' || state.op === 'update') return builder;
         state.op = 'select';
         return builder;
       },
       insert(payload) {
         state.op = 'insert';
+        state.payload = payload;
+        return builder;
+      },
+      update(payload) {
+        state.op = 'update';
         state.payload = payload;
         return builder;
       },
@@ -68,6 +73,13 @@ function createMockSupabase() {
           events.push(row);
           return resolve({ data: state.singleMode ? row : [row], error: null });
         }
+        if (table === 'events' && state.op === 'update') {
+          const idVal = state.filters.find(([c]) => c === 'id')?.[1];
+          const ev = events.find((e) => e.id === idVal);
+          if (!ev) return resolve({ data: null, error: { message: 'Not found' } });
+          Object.assign(ev, state.payload);
+          return resolve({ data: state.singleMode ? ev : [ev], error: null });
+        }
         if (table === 'events' && state.op === 'delete') {
           const idVal = state.filters.find(([c]) => c === 'id')?.[1];
           const idx = events.findIndex((e) => e.id === idVal);
@@ -81,7 +93,7 @@ function createMockSupabase() {
           return resolve({ data: rows, error: null });
         }
         if (table === 'registrations' && state.op === 'insert') {
-          const { event_id, name, email } = state.payload;
+          const { event_id, name, roll_no = '', email } = state.payload;
           const ev = events.find((e) => e.id === event_id);
           if (!ev) return resolve({ error: { code: '23503', message: 'fk' } });
           if (registrations.some((r) => r.event_id === event_id && r.email === email)) {
@@ -89,7 +101,7 @@ function createMockSupabase() {
           }
           const taken = registrations.filter((r) => r.event_id === event_id).length;
           if (taken >= ev.seats) return resolve({ error: { message: 'EVENT_FULL' } });
-          registrations.push({ id: nextRegId++, event_id, name, email, created_at: new Date().toISOString() });
+          registrations.push({ id: nextRegId++, event_id, name, roll_no, email, created_at: new Date().toISOString() });
           return resolve({ data: null, error: null });
         }
         if (table === 'registrations' && state.op === 'delete') {
@@ -293,13 +305,19 @@ test('helper utilities handle cookie parsing, timing-safe admin key, and role tr
 
 test('attendee signup, login, session cookies, booking, cancellation, and logout work end-to-end', async () => {
   await withServer({}, async ({ baseUrl, mock }) => {
-    // 1. Static login page serves cleanly with security headers
+    // 1. Root redirects unauthenticated visitors to login-first flow
+    const rootAnon = await fetch(`${baseUrl}/`, { redirect: 'manual' });
+    assert.equal(rootAnon.status, 302);
+    assert.equal(rootAnon.headers.get('location'), '/login.html');
+
+    // Static login page serves cleanly without technical jargon or hardcoded event previews
     const loginHtmlRes = await fetch(`${baseUrl}/login.html`);
     assert.equal(loginHtmlRes.status, 200);
     assert.equal(loginHtmlRes.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(loginHtmlRes.headers.get('x-frame-options'), 'DENY');
     const html = await loginHtmlRes.text();
     assert.match(html, /Sign in — Eventora/);
+    assert.doesNotMatch(html, /Attendee &amp; Organiser SSO|HTTP-Only Cookie|SEAT #14/);
 
     // 2. Unauthenticated booking is blocked
     const unauthBook = await fetch(`${baseUrl}/api/register`, {
@@ -328,14 +346,34 @@ test('attendee signup, login, session cookies, booking, cancellation, and logout
     assert.ok(jar.ev_refresh_token);
     assert.ok(setCookies.every((c) => /HttpOnly/i.test(c) && /SameSite=Lax/i.test(c)));
 
-    // 4. Booking uses verified account email even if body tries to spoof another email
+    // 4. Authenticated visitor can open /, and booking requires roll_no + verified email
+    const rootAuthed = await fetch(`${baseUrl}/`, {
+      headers: { Cookie: cookieHeader(jar) },
+      redirect: 'manual',
+    });
+    assert.equal(rootAuthed.status, 200);
+
+    const missingRoll = await fetch(`${baseUrl}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(jar) },
+      body: JSON.stringify({ event_id: 1, name: 'Aarav' }),
+    });
+    assert.equal(missingRoll.status, 400);
+
     const bookRes = await fetch(`${baseUrl}/api/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(jar) },
-      body: JSON.stringify({ event_id: 1, name: 'Aarav', email: 'victim@campus.edu' }),
+      body: JSON.stringify({ event_id: 1, name: 'Aarav', roll_no: '24CSE042', email: 'victim@campus.edu' }),
     });
     assert.equal(bookRes.status, 201);
     assert.equal(mock.registrations[0].email, 'aarav@campus.edu');
+    assert.equal(mock.registrations[0].roll_no, '24CSE042');
+
+    const sessAfterBook = await fetch(`${baseUrl}/api/auth/session`, {
+      headers: { Cookie: cookieHeader(jar) },
+    });
+    const sessData = await sessAfterBook.json();
+    assert.equal(sessData.user.rollNo, '24CSE042');
 
     // 5. My registrations returns attendee's booking
     const myRes = await fetch(`${baseUrl}/api/my-registrations`, {
@@ -469,6 +507,21 @@ test('organiser activation checks ADMIN_KEY, protects existing accounts, and unl
     });
     assert.equal(listAttendees.status, 200);
     assert.deepEqual(await listAttendees.json(), []);
+
+    const editEv = await fetch(`${baseUrl}/api/events/${created.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(jar) },
+      body: JSON.stringify({
+        title: 'Design Day Updated',
+        venue: 'Main Hall',
+        starts_at: '2027-02-20T12:00:00Z',
+        seats: 75,
+      }),
+    });
+    assert.equal(editEv.status, 200);
+    const edited = await editEv.json();
+    assert.equal(edited.title, 'Design Day Updated');
+    assert.equal(edited.seats, 75);
 
     const delEv = await fetch(`${baseUrl}/api/events/${created.id}`, {
       method: 'DELETE',

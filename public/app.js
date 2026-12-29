@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 let events = [];
-let bookedEventIds = new Set();
+let bookingsByEventId = new Map();
 let currentUser = null;
 let selectedEvent = null;
 let activeFilter = 'all';
@@ -59,24 +59,13 @@ function setModalMsg(text, type = 'info') {
   box.className = text ? `msg msg-${type}` : 'msg';
 }
 
-function renderNav() {
+function renderAccountAndNav() {
   const nav = $('navActions');
-  $('myFilterBtn').classList.toggle('hidden', !currentUser);
-  if (!currentUser && activeFilter === 'mine') activeFilter = 'all';
+  if (!currentUser) return;
 
-  if (!currentUser) {
-    nav.replaceChildren(
-      Object.assign(el('a', 'Organiser Login', 'btn btn-ghost btn-sm'), { href: '/login.html?role=admin' }),
-      Object.assign(el('a', 'Sign In / Register', 'btn btn-sm'), { href: '/login.html' })
-    );
-    return;
-  }
-
+  const roleLabel = currentUser.role === 'admin' ? 'Organiser' : 'Participant';
   const pill = el('span', null, 'user-pill');
-  pill.append(
-    el('span', currentUser.name),
-    el('span', currentUser.role === 'admin' ? 'Organiser' : 'Attendee', 'role-badge')
-  );
+  pill.append(el('span', currentUser.name), el('span', roleLabel, 'role-badge'));
 
   const items = [pill];
   if (currentUser.role === 'admin') {
@@ -90,22 +79,40 @@ function renderNav() {
     try {
       await fetch('/api/auth/logout', { method: 'POST' });
     } finally {
-      currentUser = null;
-      bookedEventIds.clear();
-      renderNav();
-      render();
-      setPageMsg('You have been signed out.', 'info');
+      window.location.replace('/login.html');
     }
   };
   items.push(logoutBtn);
   nav.replaceChildren(...items);
+
+  const initials = (currentUser.name || currentUser.email || 'U')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '')
+    .join('');
+
+  $('accAvatar').textContent = initials || 'U';
+  $('accName').textContent = currentUser.name;
+  $('accRole').textContent = roleLabel;
+  $('accEmail').textContent = currentUser.email;
+
+  const firstBookingRoll = [...bookingsByEventId.values()].find((b) => b.roll_no)?.roll_no || '';
+  $('accRoll').textContent = currentUser.rollNo || firstBookingRoll || 'Enter during event booking';
+
+  if (currentUser.role === 'admin') {
+    const adminBtn = Object.assign(el('a', 'Open Organiser Panel', 'btn btn-indigo btn-sm'), { href: '/admin.html' });
+    $('accActions').replaceChildren(adminBtn);
+  } else {
+    $('accActions').replaceChildren();
+  }
+  $('accountCard').classList.remove('hidden');
 }
 
 function updateStats(normalizedEvents) {
   $('statEvents').textContent = String(normalizedEvents.length);
   const openTotal = normalizedEvents.reduce((sum, e) => sum + Math.max(0, e.seatsLeft), 0);
   $('statSeats').textContent = String(openTotal);
-  $('statMine').textContent = String(bookedEventIds.size);
+  $('statMine').textContent = String(bookingsByEventId.size);
 }
 
 function renderStateCard({ title, message, isError = false, actionLabel, onAction }) {
@@ -138,25 +145,21 @@ function render() {
     if (q && !`${e.title} ${e.venue}`.toLowerCase().includes(q)) return false;
     if (activeFilter === 'open') return e.seatsLeft > 0;
     if (activeFilter === 'full') return e.seatsLeft <= 0;
-    if (activeFilter === 'mine') return bookedEventIds.has(e.id);
+    if (activeFilter === 'mine') return bookingsByEventId.has(e.id);
     return true;
   });
 
-  if (currentUser) {
-    const count = bookedEventIds.size;
-    $('bookingSummary').textContent = count
-      ? `${count} active pass${count === 1 ? '' : 'es'} on your account`
-      : 'Signed in — pick an event to reserve a seat';
-  } else {
-    $('bookingSummary').textContent = 'Sign in to reserve your seat';
-  }
+  const count = bookingsByEventId.size;
+  $('bookingSummary').textContent = count
+    ? `${count} active registration${count === 1 ? '' : 's'} on your account`
+    : 'Pick an event below to register with your College ID / Roll No';
 
   if (!rows.length) {
     renderStateCard({
       title: 'No matching events',
       message: q || activeFilter !== 'all'
         ? 'Try clearing your search or switching event filters.'
-        : 'No campus events are scheduled yet. Organisers can publish events from the Organiser Panel.',
+        : 'No campus events are scheduled yet.',
       actionLabel: (q || activeFilter !== 'all') ? 'Reset filters' : undefined,
       onAction: () => {
         $('search').value = '';
@@ -168,7 +171,8 @@ function render() {
   }
 
   $('list').replaceChildren(...rows.map((e) => {
-    const isBooked = bookedEventIds.has(e.id);
+    const booking = bookingsByEventId.get(e.id);
+    const isBooked = Boolean(booking);
     const isFull = e.seatsLeft <= 0;
     const pctTaken = e.totalSeats > 0
       ? Math.min(100, Math.round(((e.totalSeats - e.seatsLeft) / e.totalSeats) * 100))
@@ -224,7 +228,12 @@ function render() {
     capBox.append(capHead, meter);
 
     const actions = el('div', null, 'card-actions');
+    const parts = [top, body, capBox];
+
     if (isBooked) {
+      const rollLabel = booking.roll_no ? ` · Roll No: ${booking.roll_no}` : '';
+      parts.push(el('div', `Registered: ${booking.name}${rollLabel}`, 'pass-meta-line'));
+
       const cancelBtn = el('button', 'Cancel Booking', 'btn-secondary');
       cancelBtn.type = 'button';
       cancelBtn.onclick = async () => {
@@ -250,17 +259,14 @@ function render() {
       const fullBtn = el('button', 'Sold Out');
       fullBtn.disabled = true;
       actions.append(fullBtn);
-    } else if (!currentUser) {
-      const loginToBook = el('a', 'Sign in to Reserve', 'btn');
-      loginToBook.href = '/login.html?next=/';
-      actions.append(loginToBook);
     } else {
-      const btn = el('button', 'Reserve Seat');
+      const btn = el('button', 'Select & Register');
       btn.type = 'button';
       btn.onclick = () => {
         selectedEvent = e;
         $('form').reset();
         $('bookName').value = currentUser.name || '';
+        $('bookRoll').value = currentUser.rollNo || '';
         $('bookEmail').value = currentUser.email || '';
         setModalMsg('');
         $('boxTitle').textContent = e.title;
@@ -270,7 +276,8 @@ function render() {
       actions.append(btn);
     }
 
-    card.append(top, body, capBox, actions);
+    parts.push(actions);
+    card.append(...parts);
     return card;
   }));
 }
@@ -286,19 +293,24 @@ async function loadSessionAndRegistrations() {
     currentUser = null;
   }
 
-  bookedEventIds = new Set();
-  if (currentUser) {
-    try {
-      const res = await fetch('/api/my-registrations');
-      if (res.ok) {
-        const regs = await res.json();
-        bookedEventIds = new Set(regs.map((r) => r.event_id));
-      }
-    } catch {
-      // Ignore registration fetch error on initial load.
-    }
+  if (!currentUser) {
+    window.location.replace('/login.html');
+    return false;
   }
-  renderNav();
+
+  bookingsByEventId = new Map();
+  try {
+    const res = await fetch('/api/my-registrations');
+    if (res.ok) {
+      const regs = await res.json();
+      for (const r of regs) bookingsByEventId.set(r.event_id, r);
+    }
+  } catch {
+    // Keep page usable even if registrations check transiently fails.
+  }
+
+  renderAccountAndNav();
+  return true;
 }
 
 async function loadEvents() {
@@ -330,7 +342,8 @@ async function loadEvents() {
 }
 
 async function loadAll() {
-  await loadSessionAndRegistrations();
+  const ok = await loadSessionAndRegistrations();
+  if (!ok) return;
   await loadEvents();
 }
 
@@ -354,12 +367,15 @@ $('form').onsubmit = async (ev) => {
   $('bookSubmit').disabled = true;
   setModalMsg('');
   try {
+    const name = $('bookName').value.trim();
+    const roll_no = $('bookRoll').value.trim();
     const res = await fetch('/api/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         event_id: selectedEvent.id,
-        name: $('bookName').value.trim(),
+        name,
+        roll_no,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -371,6 +387,8 @@ $('form').onsubmit = async (ev) => {
       setModalMsg(data.error || 'Registration failed', 'error');
       return;
     }
+    currentUser.name = name;
+    currentUser.rollNo = roll_no;
     $('box').close();
     setPageMsg(`Seat confirmed for ${selectedEvent.title}!`, 'ok');
     await loadAll();

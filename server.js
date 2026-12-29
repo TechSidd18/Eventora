@@ -145,6 +145,12 @@ export function createApp({
     next();
   });
 
+  app.get(['/', '/index.html'], asyncHandler(async (req, res) => {
+    const user = await resolveSession(req, res);
+    if (!user) return res.redirect('/login.html');
+    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  }));
+
   app.use(express.static(path.join(__dirname, 'public')));
 
   const requireAuth = asyncHandler(async (req, res, next) => {
@@ -208,6 +214,7 @@ export function createApp({
 
   app.post('/api/auth/signup', rateLimit('signup'), asyncHandler(async (req, res) => {
     const name = String(req.body?.name ?? '').trim();
+    const rollNo = String(req.body?.rollNo ?? '').trim();
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
     const role = req.body?.role === 'admin' ? 'admin' : 'attendee';
@@ -215,6 +222,9 @@ export function createApp({
 
     if (!name || name.length > 80) {
       return res.status(400).json({ error: 'Enter your full name (up to 80 characters)' });
+    }
+    if (rollNo.length > 40) {
+      return res.status(400).json({ error: 'College ID / Roll No must be up to 40 characters' });
     }
     if (!EMAIL_RE.test(email) || email.length > 160) {
       return res.status(400).json({ error: 'Enter a valid email address' });
@@ -287,7 +297,7 @@ export function createApp({
     const { data, error } = await createAuthClient().auth.signUp({
       email,
       password,
-      options: { data: { name }, emailRedirectTo },
+      options: { data: { name, ...(rollNo ? { roll_no: rollNo } : {}) }, emailRedirectTo },
     });
 
     if (error) {
@@ -412,7 +422,7 @@ export function createApp({
     const email = String(req.user.email || '').trim().toLowerCase();
     const { data, error } = await db
       .from('registrations')
-      .select('id, event_id, name, email, created_at')
+      .select('*')
       .eq('email', email)
       .order('created_at', { ascending: false });
 
@@ -426,16 +436,33 @@ export function createApp({
   app.post('/api/register', requireAuth, asyncHandler(async (req, res) => {
     const event_id = Number(req.body?.event_id);
     const name = String(req.body?.name ?? req.user.user_metadata?.name ?? '').trim();
+    const roll_no = String(req.body?.roll_no ?? req.body?.rollNo ?? req.user.user_metadata?.roll_no ?? '').trim();
     const email = String(req.user.email ?? '').trim().toLowerCase();
 
-    if (!Number.isInteger(event_id) || event_id <= 0 || !name || name.length > 80 || !EMAIL_RE.test(email)) {
-      return res.status(400).json({ error: 'Valid event and name are required' });
+    if (
+      !Number.isInteger(event_id) || event_id <= 0
+      || !name || name.length > 80
+      || !roll_no || roll_no.length > 40
+      || !EMAIL_RE.test(email)
+    ) {
+      return res.status(400).json({ error: 'Valid event, full name, and College ID / Roll No are required' });
     }
 
-    const { error } = await db.from('registrations').insert({ event_id, name, email });
-    if (!error) return res.status(201).json({ ok: true });
+    const { error } = await db.from('registrations').insert({ event_id, name, roll_no, email });
+    if (!error) {
+      await db.auth.admin.updateUserById(req.user.id, {
+        user_metadata: { ...(req.user.user_metadata || {}), name, roll_no },
+      }).catch(() => {});
+      return res.status(201).json({ ok: true });
+    }
     if (error.code === '23505') return res.status(409).json({ error: 'You are already registered for this event' });
     if (error.code === '23503') return res.status(404).json({ error: 'Event not found' });
+    if (error.code === 'PGRST204' || error.code === '42703' || /roll_no/i.test(error.message || '')) {
+      return res.status(503).json({
+        code: 'SCHEMA_UPDATE_REQUIRED',
+        error: "Run: alter table registrations add column if not exists roll_no text not null default ''; in Supabase SQL Editor.",
+      });
+    }
     if ((error.message || '').includes('EVENT_FULL')) return res.status(409).json({ error: 'All seats for this event are booked' });
     res.status(500).json({ error: 'Registration failed, please try again' });
   }));
@@ -490,11 +517,39 @@ export function createApp({
 
     const { data, error } = await db
       .from('registrations')
-      .select('id, name, email, created_at')
+      .select('*')
       .eq('event_id', id)
       .order('created_at', { ascending: true });
 
     if (error) return res.status(500).json({ error: 'Could not load event attendees' });
+    res.json(data);
+  }));
+
+  app.patch('/api/events/:id', requireAdmin, asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    const title = String(req.body?.title ?? '').trim();
+    const venue = String(req.body?.venue ?? '').trim();
+    const startsAtRaw = String(req.body?.starts_at ?? '').trim();
+    const seats = Number(req.body?.seats);
+
+    if (
+      !Number.isInteger(id) || id <= 0
+      || !title || title.length > 120
+      || !venue || venue.length > 120
+      || !startsAtRaw || Number.isNaN(Date.parse(startsAtRaw))
+      || !Number.isInteger(seats) || seats <= 0 || seats > 100000
+    ) {
+      return res.status(400).json({ error: 'Enter valid title, venue, date/time, and seat count' });
+    }
+
+    const { data, error } = await db
+      .from('events')
+      .update({ title, venue, starts_at: new Date(startsAtRaw).toISOString(), seats })
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (error) return res.status(500).json({ error: 'Could not update event' });
     res.json(data);
   }));
 

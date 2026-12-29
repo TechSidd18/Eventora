@@ -12,7 +12,7 @@
 <body>
   <header class="hero-header admin-hero">
     <div class="topbar">
-      <a class="brand-link" href="/">
+      <a class="brand-link" href="/admin.html">
         <span class="brand-mark" aria-hidden="true">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
             <path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/>
@@ -22,7 +22,7 @@
         <span>Eventora</span>
       </a>
       <nav id="adminNav" class="nav-actions" aria-label="Organiser navigation">
-        <a class="btn btn-ghost btn-sm" href="/">Public Events</a>
+        <a class="btn btn-ghost btn-sm" href="/">Events View</a>
       </nav>
     </div>
 
@@ -30,7 +30,7 @@
       <div>
         <span class="eyebrow">Organiser Workspace</span>
         <h1>Event <span class="hero-accent">Command Center</span></h1>
-        <p class="subtitle">Publish campus events, monitor seat utilization, and review verified attendee rosters.</p>
+        <p class="subtitle">Select any event to inspect complete details, seat utilization, and registered participant records.</p>
       </div>
     </div>
   </header>
@@ -63,10 +63,31 @@
         </div>
       </section>
 
-      <div class="admin-layout">
-        <section class="panel-card sticky-panel">
-          <h2>Create Event</h2>
-          <form id="createForm">
+      <section id="adminAccountCard" class="account-banner" aria-label="Organiser account details">
+        <div class="account-main">
+          <div id="orgAvatar" class="avatar-circle">O</div>
+          <div>
+            <div style="display: flex; align-items: center; gap: .55rem; flex-wrap: wrap;">
+              <strong id="orgName" style="font-size: 1.05rem;"></strong>
+              <span class="role-badge">Organiser</span>
+            </div>
+            <div class="account-meta">
+              <span>Account Email: <strong id="orgEmail"></strong></span>
+            </div>
+          </div>
+        </div>
+        <div class="nav-actions">
+          <button id="openCreateToggle" type="button" class="btn btn-sm">+ New Event</button>
+        </div>
+      </section>
+
+      <section id="createDrawer" class="panel-card hidden" style="margin-bottom: 1.25rem;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: .75rem;">
+          <h2 style="margin: 0;">Publish New Event</h2>
+          <button id="closeCreateBtn" type="button" class="btn-secondary btn-sm">Close</button>
+        </div>
+        <form id="createForm">
+          <div class="edit-grid">
             <label>
               Event title
               <input name="title" maxlength="120" placeholder="e.g. AI Design Jam" required>
@@ -83,13 +104,93 @@
               Total seats
               <input name="seats" type="number" min="1" max="100000" placeholder="e.g. 120" required>
             </label>
-            <button id="createBtn" type="submit" class="submit-btn">Publish Event</button>
-          </form>
+          </div>
+          <button id="createBtn" type="submit" style="margin-top: 1rem;">Publish Event</button>
+        </form>
+      </section>
+
+      <div class="admin-layout">
+        <section class="panel-card">
+          <h2>Select an Event</h2>
+          <div id="adminList" class="admin-events-list">Loading events...</div>
         </section>
 
-        <section class="panel-card">
-          <h2>Scheduled Events</h2>
-          <div id="adminList" class="admin-events-list">Loading events...</div>
+        <section id="eventInspector" class="panel-card sticky-panel">
+          <div id="inspectorEmpty" class="state-card">
+            <h3>Select an event</h3>
+            <p>Click any event on the left to inspect all details, edit settings, or view registered participant roll numbers and emails.</p>
+          </div>
+
+          <div id="inspectorBody" class="hidden">
+            <div class="inspector-head">
+              <div>
+                <span id="inspId" class="roll-tag" style="margin-bottom: .45rem;"></span>
+                <h2 id="inspTitle"></h2>
+                <p id="inspSub" class="event-meta" style="margin: 0;"></p>
+              </div>
+              <div class="admin-event-actions">
+                <button id="editToggleBtn" type="button" class="btn-secondary btn-sm">Edit Event</button>
+                <button id="csvBtn" type="button" class="btn-secondary btn-sm">Export CSV</button>
+                <button id="copyEmailsBtn" type="button" class="btn-secondary btn-sm">Copy Emails</button>
+                <button id="deleteSelectedBtn" type="button" class="btn-danger btn-sm">Delete</button>
+              </div>
+            </div>
+
+            <form id="editForm" class="edit-box hidden">
+              <div class="edit-grid">
+                <label>
+                  Title
+                  <input id="editTitle" maxlength="120" required>
+                </label>
+                <label>
+                  Venue
+                  <input id="editVenue" maxlength="120" required>
+                </label>
+                <label>
+                  Date &amp; time
+                  <input id="editStartsAt" type="datetime-local" required>
+                </label>
+                <label>
+                  Total seats
+                  <input id="editSeats" type="number" min="1" max="100000" required>
+                </label>
+              </div>
+              <div style="display: flex; gap: .6rem; margin-top: .85rem;">
+                <button id="editSaveBtn" type="submit" class="btn-sm">Save Changes</button>
+                <button id="editCancelBtn" type="button" class="btn-secondary btn-sm">Cancel</button>
+              </div>
+            </form>
+
+            <div class="detail-grid">
+              <div class="detail-item">
+                <span>Venue</span>
+                <strong id="inspVenue"></strong>
+              </div>
+              <div class="detail-item">
+                <span>Schedule</span>
+                <strong id="inspTime"></strong>
+              </div>
+              <div class="detail-item">
+                <span>Availability</span>
+                <strong id="inspSeats"></strong>
+              </div>
+            </div>
+
+            <div class="capacity-box">
+              <div class="capacity-head">
+                <span id="inspCapLabel"></span>
+                <span id="inspPctLabel"></span>
+              </div>
+              <div class="meter"><div id="inspMeterFill" class="meter-fill"></div></div>
+            </div>
+
+            <div class="roster-toolbar">
+              <h3>Registered Participants (<span id="rosterCount">0</span>)</h3>
+              <input id="rosterSearch" type="search" placeholder="Search name, roll no, or email..." aria-label="Search participants">
+            </div>
+
+            <div id="rosterContainer"></div>
+          </div>
         </section>
       </div>
     </div>

@@ -21,10 +21,7 @@
         </span>
         <span>Eventora</span>
       </a>
-      <nav id="navActions" class="nav-actions" aria-label="Account navigation">
-        <a class="btn btn-ghost btn-sm" href="/login.html?role=admin">Organiser Login</a>
-        <a class="btn btn-sm" href="/login.html">Sign In / Register</a>
-      </nav>
+      <nav id="navActions" class="nav-actions" aria-label="Account navigation"></nav>
     </div>
 
     <div class="hero-body">
@@ -34,7 +31,7 @@
           Live Campus Seat Availability
         </span>
         <h1>Discover &amp; book <span class="hero-accent">campus events.</span></h1>
-        <p class="subtitle">Browse workshops, hackathons, and cultural nights across campus and lock in your seat in seconds.</p>
+        <p class="subtitle">Select an event, enter your College ID / Roll No and name, and confirm your seat instantly.</p>
       </div>
 
       <div class="hero-stats" aria-label="Event summary">
@@ -48,7 +45,7 @@
         </div>
         <div class="stat-chip">
           <strong id="statMine">0</strong>
-          <span>Your Passes</span>
+          <span>Your Bookings</span>
         </div>
       </div>
     </div>
@@ -70,10 +67,27 @@
       <div class="filter-pills" role="group" aria-label="Filter events">
         <button type="button" class="pill-btn active" data-filter="all">All</button>
         <button type="button" class="pill-btn" data-filter="open">Open Seats</button>
-        <button type="button" id="myFilterBtn" class="pill-btn hidden" data-filter="mine">My Bookings</button>
+        <button type="button" id="myFilterBtn" class="pill-btn" data-filter="mine">My Bookings</button>
         <button type="button" class="pill-btn" data-filter="full">Sold Out</button>
       </div>
     </div>
+
+    <section id="accountCard" class="account-banner hidden" aria-label="Your account details">
+      <div class="account-main">
+        <div id="accAvatar" class="avatar-circle">U</div>
+        <div>
+          <div style="display: flex; align-items: center; gap: .55rem; flex-wrap: wrap;">
+            <strong id="accName" style="font-size: 1.05rem;"></strong>
+            <span id="accRole" class="role-badge"></span>
+          </div>
+          <div class="account-meta">
+            <span>Email: <strong id="accEmail"></strong></span>
+            <span>College ID / Roll No: <strong id="accRoll"></strong></span>
+          </div>
+        </div>
+      </div>
+      <div id="accActions" class="nav-actions"></div>
+    </section>
 
     <div id="pageMsg" class="msg" role="status" aria-live="polite"></div>
 
@@ -96,11 +110,15 @@
       </div>
       <div class="dialog-body">
         <label>
-          Attendee full name
-          <input id="bookName" name="name" maxlength="80" required>
+          Full name
+          <input id="bookName" name="name" maxlength="80" placeholder="Enter your full name" required>
         </label>
         <label>
-          Verified account email
+          College ID / Roll No
+          <input id="bookRoll" name="roll_no" maxlength="40" placeholder="e.g. 24CSE042" required>
+        </label>
+        <label>
+          Account email
           <input id="bookEmail" name="email" type="email" readonly>
         </label>
         <p id="msg" class="msg" role="status"></p>

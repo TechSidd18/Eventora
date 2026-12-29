@@ -15,9 +15,7 @@ function eyeIcon(open) {
   svg.setAttribute('aria-hidden', 'true');
 
   const paths = open
-    ? [
-        'M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0',
-      ]
+    ? ['M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0']
     : [
         'M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49',
         'M14.084 14.158a3 3 0 0 1-4.242-4.242',
@@ -123,6 +121,9 @@ function renderForm() {
   $('nameField').classList.toggle('hidden', !isSignup);
   $('nameInput').required = isSignup;
 
+  const showRollOnSignup = isSignup && !isAdmin;
+  $('rollField').classList.toggle('hidden', !showRollOnSignup);
+
   $('passwordField').classList.toggle('hidden', isForgot);
   $('passwordInput').required = !isForgot;
   $('passwordInput').autocomplete = isSignup ? 'new-password' : 'current-password';
@@ -145,14 +146,14 @@ function renderForm() {
     $('formHeading').textContent = isSignup ? 'Activate organiser account' : 'Organiser sign in';
     $('formSub').textContent = isSignup
       ? 'Create or upgrade an account using the server organiser access key.'
-      : 'Sign in with an authorised organiser account to manage events.';
+      : 'Sign in with an authorised organiser account to manage events and view full attendee info.';
     $('submitBtn').textContent = isSignup ? 'Activate Organiser Account' : 'Sign In as Organiser';
   } else {
-    $('formHeading').textContent = isSignup ? 'Create attendee account' : 'Sign in to Eventora';
+    $('formHeading').textContent = isSignup ? 'Create participant account' : 'Sign in to Eventora';
     $('formSub').textContent = isSignup
-      ? 'Join Eventora to reserve campus seats and track your passes.'
-      : 'Welcome back — sign in to manage your event registrations.';
-    $('submitBtn').textContent = isSignup ? 'Create Account' : 'Sign In';
+      ? 'Create your participant account to view campus events and reserve seats.'
+      : 'Welcome back — sign in to view your account details and book events.';
+    $('submitBtn').textContent = isSignup ? 'Create Account' : 'Sign In as Participant';
   }
 
   updateStrength();
@@ -167,8 +168,10 @@ function showSignedInPanel(user) {
   $('avatarInitials').textContent = initials || 'U';
   $('sessionName').textContent = user.name;
   $('sessionEmail').textContent = user.email;
-  $('sessionRole').textContent = user.role === 'admin' ? 'Organiser' : 'Attendee';
-  $('goAdminLink').classList.toggle('hidden', user.role !== 'admin');
+  $('sessionRole').textContent = user.role === 'admin' ? 'Organiser' : 'Participant';
+  $('goDashboardLink').href = user.role === 'admin' ? '/admin.html' : '/';
+  $('goDashboardLink').textContent = user.role === 'admin' ? 'Open Organiser Panel' : 'Open Events Dashboard';
+  $('goAdminLink').classList.add('hidden');
   $('alreadySignedIn').classList.remove('hidden');
   $('authFlow').classList.add('hidden');
 }
@@ -284,6 +287,7 @@ $('authForm').addEventListener('submit', async (ev) => {
   const email = $('emailInput').value.trim();
   const password = $('passwordInput').value;
   const name = $('nameInput').value.trim();
+  const rollNo = $('rollInput').value.trim();
   const adminKey = $('adminKeyInput').value;
 
   state.busy = true;
@@ -302,7 +306,7 @@ $('authForm').addEventListener('submit', async (ev) => {
 
     const endpoint = state.mode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
     const payload = state.mode === 'signup'
-      ? { name, email, password, role: state.role, adminKey }
+      ? { name, rollNo, email, password, role: state.role, adminKey }
       : { email, password, role: state.role };
 
     const { ok, data } = await postJson(endpoint, payload);
@@ -397,7 +401,7 @@ async function init() {
       const { user } = await res.json();
       if (user) {
         if (params.get('role') === 'admin' && user.role !== 'admin') {
-          $('alreadyHint').textContent = 'This attendee account does not have organiser privileges. Sign out to switch or activate an organiser account.';
+          $('alreadyHint').textContent = 'This participant account does not have organiser privileges. Sign out to switch or activate an organiser account.';
           $('alreadyHint').classList.remove('hidden');
         }
         showSignedInPanel(user);
