@@ -195,7 +195,8 @@ export function createApp({
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    const userIsAdmin = isAdminUser(data.user, adminEmails);
+    const verifiedUser = await finalizeAdminIntent(data.user);
+    const userIsAdmin = isAdminUser(verifiedUser, adminEmails);
     if (requestedRole === 'admin' && !userIsAdmin) {
       return res.status(403).json({
         error: 'This account is a Participant account. Switch to Participant or ask an organiser to add you in Admin Panel.',
@@ -205,7 +206,7 @@ export function createApp({
     setSessionCookies(req, res, data.session);
     res.json({
       ok: true,
-      user: serializeUser(data.user, adminEmails),
+      user: serializeUser(verifiedUser, adminEmails),
       redirectTo: requestedRole === 'admin' || userIsAdmin ? '/admin.html' : '/',
     });
   }));
@@ -216,6 +217,18 @@ export function createApp({
     const { data, error } = await db.auth.admin.listUsers({ perPage: 200 });
     if (error) return false;
     return !(data?.users || []).some((u) => isAdminUser(u, adminEmails));
+  }
+
+  async function finalizeAdminIntent(user) {
+    if (!user || isAdminUser(user, adminEmails)) return user;
+    if (user.user_metadata?.signup_intent !== 'admin') return user;
+    const email = (user.email || '').toLowerCase();
+    if (!(await canGrantAdminOnSignup(email))) return user;
+    const { data: updated } = await db.auth.admin.updateUserById(user.id, {
+      app_metadata: { ...(user.app_metadata || {}), role: 'admin' },
+      user_metadata: { ...(user.user_metadata || {}), signup_intent: null },
+    });
+    return updated?.user || user;
   }
 
   app.post('/api/auth/signup', rateLimit('signup'), asyncHandler(async (req, res) => {
@@ -354,16 +367,7 @@ export function createApp({
       return res.status(400).json({ error: 'Invalid or expired OTP code. Please try again.' });
     }
 
-    let verifiedUser = result.data.user;
-    if (
-      verifiedUser.user_metadata?.signup_intent === 'admin'
-      && await canGrantAdminOnSignup(email)
-    ) {
-      const { data: updated } = await db.auth.admin.updateUserById(verifiedUser.id, {
-        app_metadata: { ...(verifiedUser.app_metadata || {}), role: 'admin' },
-      });
-      if (updated?.user) verifiedUser = updated.user;
-    }
+    const verifiedUser = await finalizeAdminIntent(result.data.user);
 
     const userIsAdmin = isAdminUser(verifiedUser, adminEmails);
     if (requestedRole === 'admin' && !userIsAdmin) {
@@ -377,6 +381,35 @@ export function createApp({
       ok: true,
       user: serializeUser(verifiedUser, adminEmails),
       redirectTo: requestedRole === 'admin' || userIsAdmin ? '/admin.html' : '/',
+    });
+  }));
+
+  app.post('/api/auth/complete-link', asyncHandler(async (req, res) => {
+    const accessToken = String(req.body?.accessToken ?? '').trim();
+    const refreshToken = String(req.body?.refreshToken ?? '').trim();
+    const expiresIn = Number(req.body?.expiresIn) || 3600;
+
+    if (!accessToken || !refreshToken) {
+      return res.status(400).json({ error: 'Missing confirmation session tokens' });
+    }
+
+    const { data, error } = await db.auth.getUser(accessToken);
+    if (error || !data?.user) {
+      return res.status(401).json({ error: 'Confirmation link expired. Please sign in.' });
+    }
+
+    const verifiedUser = await finalizeAdminIntent(data.user);
+    setSessionCookies(req, res, {
+      access_token: accessToken,
+      refresh_token: refreshToken,
+      expires_in: expiresIn,
+    });
+
+    const userIsAdmin = isAdminUser(verifiedUser, adminEmails);
+    res.json({
+      ok: true,
+      user: serializeUser(verifiedUser, adminEmails),
+      redirectTo: userIsAdmin ? '/admin.html' : '/',
     });
   }));
 

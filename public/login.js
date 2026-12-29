@@ -139,7 +139,7 @@ function renderForm() {
 
   if (isVerifyOtp) {
     $('formHeading').textContent = 'Check your email';
-    $('formSub').textContent = `Enter the OTP sent to ${state.pendingEmail}`;
+    $('formSub').textContent = `Enter the OTP sent to ${state.pendingEmail} (or click the link in the email)`;
   } else if (isRecovery) {
     $('formHeading').textContent = 'Set a new password';
     $('formSub').textContent = 'Enter a new password for your account';
@@ -191,17 +191,19 @@ function showAuthFlow() {
 }
 
 function handleRedirectHash() {
-  if (!window.location.hash) return false;
+  if (!window.location.hash) return { recovery: false, linkTokens: null };
   const hashParams = new URLSearchParams(window.location.hash.slice(1));
   const type = hashParams.get('type');
   const accessToken = hashParams.get('access_token');
+  const refreshToken = hashParams.get('refresh_token');
+  const expiresIn = hashParams.get('expires_in');
   const errDesc = hashParams.get('error_description');
 
   window.history.replaceState(null, '', window.location.pathname + window.location.search);
 
   if (errDesc) {
     setMessage(errDesc.replace(/\+/g, ' '), 'error');
-    return false;
+    return { recovery: false, linkTokens: null };
   }
 
   if (type === 'recovery' && accessToken) {
@@ -209,13 +211,17 @@ function handleRedirectHash() {
     state.recoveryToken = accessToken;
     renderForm();
     setMessage('Reset link verified. Enter your new password below.', 'info');
-    return true;
+    return { recovery: true, linkTokens: null };
+  }
+
+  if (accessToken && refreshToken) {
+    return { recovery: false, linkTokens: { accessToken, refreshToken, expiresIn } };
   }
 
   if (type === 'signup') {
     setMessage('Email confirmed! Sign in below to continue.', 'ok');
   }
-  return false;
+  return { recovery: false, linkTokens: null };
 }
 
 async function postJson(url, payload) {
@@ -480,13 +486,27 @@ $('switchAccountBtn').addEventListener('click', async () => {
 });
 
 async function init() {
-  const isRecovery = handleRedirectHash();
-  if (params.get('confirmed') === '1') {
+  const { recovery, linkTokens } = handleRedirectHash();
+  if (params.get('confirmed') === '1' && !linkTokens) {
     setMessage('Email confirmed! Sign in below to continue.', 'ok');
   }
 
   renderForm();
-  if (isRecovery) return;
+  if (recovery) return;
+
+  if (linkTokens) {
+    setMessage('Completing sign in...', 'info');
+    try {
+      const { ok, data } = await postJson('/api/auth/complete-link', linkTokens);
+      if (ok) {
+        window.location.assign(nextPath || data.redirectTo || '/');
+        return;
+      }
+      setMessage(data.error || 'Email confirmed! Please sign in.', 'info');
+    } catch {
+      setMessage('Email confirmed! Please sign in.', 'info');
+    }
+  }
 
   try {
     const res = await fetch('/api/auth/session');

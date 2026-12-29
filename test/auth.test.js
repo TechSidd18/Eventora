@@ -622,6 +622,39 @@ test('first organiser signup bootstraps after Email OTP and blocks uninvited sub
   });
 });
 
+test('confirmation email link promotes first organiser and sets HTTP-only session cookies', async () => {
+  await withServer({ adminEmails: new Set() }, async ({ baseUrl, mock }) => {
+    mock.setRequireConfirmation(true);
+
+    const signupRes = await fetch(`${baseUrl}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Link Organiser',
+        email: 'linkorg@campus.edu',
+        password: 'password123',
+        role: 'admin',
+      }),
+    });
+    assert.equal(signupRes.status, 202);
+
+    const createdUser = mock.usersByEmail.get('linkorg@campus.edu');
+    const linkAccess = 'link-access-token';
+    mock.usersByToken.set(linkAccess, createdUser);
+
+    const completeRes = await fetch(`${baseUrl}/api/auth/complete-link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accessToken: linkAccess, refreshToken: 'link-refresh', expiresIn: 3600 }),
+    });
+    assert.equal(completeRes.status, 200);
+    const data = await completeRes.json();
+    assert.equal(data.user.role, 'admin');
+    assert.equal(data.redirectTo, '/admin.html');
+    assert.ok(extractCookies(completeRes).jar.ev_access_token);
+  });
+});
+
 test('expired access token refreshes once across concurrent requests and rotates cookies', async () => {
   await withServer({}, async ({ baseUrl, mock }) => {
     const signupRes = await fetch(`${baseUrl}/api/auth/signup`, {
