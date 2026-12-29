@@ -356,8 +356,8 @@ test('attendee signup, login, session cookies, booking, cancellation, and logout
     });
     assert.equal(unauthBook.status, 401);
 
-    // 3. Attendee signup sets HTTP-only cookies
-    const signupRes = await fetch(`${baseUrl}/api/auth/signup`, {
+    // 3. Participant signup requires rollNo and sets HTTP-only cookies
+    const missingStudentRoll = await fetch(`${baseUrl}/api/auth/signup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -367,9 +367,23 @@ test('attendee signup, login, session cookies, booking, cancellation, and logout
         role: 'attendee',
       }),
     });
+    assert.equal(missingStudentRoll.status, 400);
+
+    const signupRes = await fetch(`${baseUrl}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Aarav',
+        rollNo: '24CSE042',
+        email: 'aarav@campus.edu',
+        password: 'password123',
+        role: 'attendee',
+      }),
+    });
     assert.equal(signupRes.status, 201);
     const signupData = await signupRes.json();
     assert.equal(signupData.user.role, 'attendee');
+    assert.equal(signupData.user.rollNo, '24CSE042');
     const { setCookies, jar } = extractCookies(signupRes);
     assert.ok(jar.ev_access_token);
     assert.ok(jar.ev_refresh_token);
@@ -385,7 +399,7 @@ test('attendee signup, login, session cookies, booking, cancellation, and logout
     const missingRoll = await fetch(`${baseUrl}/api/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(jar) },
-      body: JSON.stringify({ event_id: 1, name: 'Aarav' }),
+      body: JSON.stringify({ event_id: 1, name: 'Aarav', roll_no: '' }),
     });
     assert.equal(missingRoll.status, 400);
 
@@ -452,7 +466,7 @@ test('attendee signup, login, session cookies, booking, cancellation, and logout
 
 test('ADMIN_EMAILS allowlist and Organiser Team management control admin access without any key', async () => {
   await withServer({}, async ({ baseUrl }) => {
-    // Allowlisted organiser signs up and gets organiser access automatically
+    // Allowlisted organiser signs up (no rollNo needed) and gets organiser access automatically
     const orgSignup = await fetch(`${baseUrl}/api/auth/signup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -460,6 +474,7 @@ test('ADMIN_EMAILS allowlist and Organiser Team management control admin access 
         name: 'Lead Organiser',
         email: 'admin@campus.edu',
         password: 'organiser-password',
+        role: 'admin',
       }),
     });
     assert.equal(orgSignup.status, 201);
@@ -468,18 +483,28 @@ test('ADMIN_EMAILS allowlist and Organiser Team management control admin access 
     assert.equal(orgData.redirectTo, '/admin.html');
     const { jar } = extractCookies(orgSignup);
 
-    // Regular attendee signs up first
+    // Regular student participant signs up with rollNo
     const attSignup = await fetch(`${baseUrl}/api/auth/signup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: 'Meera',
+        rollNo: '24ECE011',
         email: 'meera@campus.edu',
         password: 'correct-password',
+        role: 'attendee',
       }),
     });
     assert.equal(attSignup.status, 201);
     assert.equal((await attSignup.json()).user.role, 'attendee');
+
+    // Participant cannot sign in on the Organiser tab
+    const wrongRoleLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'meera@campus.edu', password: 'correct-password', role: 'admin' }),
+    });
+    assert.equal(wrongRoleLogin.status, 403);
 
     // Organiser grants organiser access to Meera via Admin Panel API
     const addOrg = await fetch(`${baseUrl}/api/admin/organisers`, {
@@ -491,11 +516,11 @@ test('ADMIN_EMAILS allowlist and Organiser Team management control admin access 
     const added = await addOrg.json();
     assert.equal(added.organiser.email, 'meera@campus.edu');
 
-    // Meera logs in and automatically routes to /admin.html
+    // Meera logs in on Organiser tab and automatically routes to /admin.html
     const meeraLogin = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'meera@campus.edu', password: 'correct-password' }),
+      body: JSON.stringify({ email: 'meera@campus.edu', password: 'correct-password', role: 'admin' }),
     });
     assert.equal(meeraLogin.status, 200);
     const meeraLoginData = await meeraLogin.json();
@@ -552,6 +577,51 @@ test('ADMIN_EMAILS allowlist and Organiser Team management control admin access 
   });
 });
 
+test('first organiser signup bootstraps after Email OTP and blocks uninvited subsequent organiser signups', async () => {
+  await withServer({ adminEmails: new Set() }, async ({ baseUrl, mock }) => {
+    mock.setRequireConfirmation(true);
+
+    // First organiser signs up without ADMIN_EMAILS or any key
+    const firstOrg = await fetch(`${baseUrl}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'First Organiser',
+        email: 'firstorg@campus.edu',
+        password: 'password123',
+        role: 'admin',
+      }),
+    });
+    assert.equal(firstOrg.status, 202);
+    const firstData = await firstOrg.json();
+    assert.equal(firstData.requiresOtp, true);
+
+    // Verify OTP completes organiser role setup and routes to /admin.html
+    const verifyFirst = await fetch(`${baseUrl}/api/auth/verify-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'firstorg@campus.edu', token: '654321', type: 'signup', role: 'admin' }),
+    });
+    assert.equal(verifyFirst.status, 200);
+    const verified = await verifyFirst.json();
+    assert.equal(verified.user.role, 'admin');
+    assert.equal(verified.redirectTo, '/admin.html');
+
+    // Second uninvited user cannot sign up directly as organiser
+    const secondOrg = await fetch(`${baseUrl}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Random Student',
+        email: 'intruder@campus.edu',
+        password: 'password123',
+        role: 'admin',
+      }),
+    });
+    assert.equal(secondOrg.status, 403);
+  });
+});
+
 test('expired access token refreshes once across concurrent requests and rotates cookies', async () => {
   await withServer({}, async ({ baseUrl, mock }) => {
     const signupRes = await fetch(`${baseUrl}/api/auth/signup`, {
@@ -559,6 +629,7 @@ test('expired access token refreshes once across concurrent requests and rotates
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: 'Riya',
+        rollNo: '24IT009',
         email: 'riya@campus.edu',
         password: 'password123',
       }),
@@ -606,12 +677,13 @@ test('static pages, forgot/reset password, email confirmation, CSRF guard, and r
 
     mock.setRequireConfirmation(true);
 
-    // Unconfirmed signup returns 202 requiresOtp and sets no cookies until OTP verified
+    // Unconfirmed student signup returns 202 requiresOtp and sets no cookies until OTP verified
     const signRes = await fetch(`${baseUrl}/api/auth/signup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: 'Kabir',
+        rollNo: '24ME021',
         email: 'kabir@campus.edu',
         password: 'password123',
       }),

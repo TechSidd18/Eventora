@@ -174,6 +174,7 @@ export function createApp({
   app.post('/api/auth/login', rateLimit('login'), asyncHandler(async (req, res) => {
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
+    const requestedRole = req.body?.role === 'admin' ? 'admin' : 'attendee';
 
     if (!EMAIL_RE.test(email) || email.length > 160 || !password) {
       return res.status(400).json({ error: 'Enter a valid email and password' });
@@ -194,26 +195,41 @@ export function createApp({
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    setSessionCookies(req, res, data.session);
     const userIsAdmin = isAdminUser(data.user, adminEmails);
+    if (requestedRole === 'admin' && !userIsAdmin) {
+      return res.status(403).json({
+        error: 'This account is a Participant account. Switch to Participant or ask an organiser to add you in Admin Panel.',
+      });
+    }
+
+    setSessionCookies(req, res, data.session);
     res.json({
       ok: true,
       user: serializeUser(data.user, adminEmails),
-      redirectTo: userIsAdmin ? '/admin.html' : '/',
+      redirectTo: requestedRole === 'admin' || userIsAdmin ? '/admin.html' : '/',
     });
   }));
+
+  async function canGrantAdminOnSignup(email) {
+    if (adminEmails.has(email)) return true;
+    if (adminEmails.size > 0) return false;
+    const { data, error } = await db.auth.admin.listUsers({ perPage: 200 });
+    if (error) return false;
+    return !(data?.users || []).some((u) => isAdminUser(u, adminEmails));
+  }
 
   app.post('/api/auth/signup', rateLimit('signup'), asyncHandler(async (req, res) => {
     const name = String(req.body?.name ?? '').trim();
     const rollNo = String(req.body?.rollNo ?? '').trim();
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
+    const role = req.body?.role === 'admin' ? 'admin' : 'attendee';
 
     if (!name || name.length > 80) {
       return res.status(400).json({ error: 'Enter your full name (up to 80 characters)' });
     }
-    if (rollNo.length > 40) {
-      return res.status(400).json({ error: 'College ID / Roll No must be up to 40 characters' });
+    if (role === 'attendee' && (!rollNo || rollNo.length > 40)) {
+      return res.status(400).json({ error: 'Enter your College ID / Roll No (up to 40 characters)' });
     }
     if (!EMAIL_RE.test(email) || email.length > 160) {
       return res.status(400).json({ error: 'Enter a valid email address' });
@@ -222,11 +238,24 @@ export function createApp({
       return res.status(400).json({ error: 'Password must be between 8 and 128 characters' });
     }
 
+    if (role === 'admin') {
+      const allowed = await canGrantAdminOnSignup(email);
+      if (!allowed) {
+        return res.status(403).json({
+          error: 'An organiser already exists. Ask an existing organiser to add your email from the Organiser Team panel, or add it to ADMIN_EMAILS in .env.',
+        });
+      }
+    }
+
     const emailRedirectTo = `${getOriginUrl(req, port)}/login.html?confirmed=1`;
+    const metadata = role === 'admin'
+      ? { name, signup_intent: 'admin' }
+      : { name, roll_no: rollNo };
+
     const { data, error } = await createAuthClient().auth.signUp({
       email,
       password,
-      options: { data: { name, ...(rollNo ? { roll_no: rollNo } : {}) }, emailRedirectTo },
+      options: { data: metadata, emailRedirectTo },
     });
 
     if (error) {
@@ -247,12 +276,19 @@ export function createApp({
     }
 
     if (data?.session && data?.user) {
+      let signedUser = data.user;
+      if (role === 'admin' && await canGrantAdminOnSignup(email)) {
+        const { data: updated } = await db.auth.admin.updateUserById(signedUser.id, {
+          app_metadata: { ...(signedUser.app_metadata || {}), role: 'admin' },
+        });
+        if (updated?.user) signedUser = updated.user;
+      }
       setSessionCookies(req, res, data.session);
-      const userIsAdmin = isAdminUser(data.user, adminEmails);
+      const userIsAdmin = isAdminUser(signedUser, adminEmails);
       return res.status(201).json({
         ok: true,
-        user: serializeUser(data.user, adminEmails),
-        redirectTo: userIsAdmin ? '/admin.html' : '/',
+        user: serializeUser(signedUser, adminEmails),
+        redirectTo: role === 'admin' || userIsAdmin ? '/admin.html' : '/',
       });
     }
 
@@ -291,6 +327,7 @@ export function createApp({
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const token = String(req.body?.token ?? '').trim();
     const requestedType = req.body?.type === 'signup' ? 'signup' : 'email';
+    const requestedRole = req.body?.role === 'admin' ? 'admin' : 'attendee';
 
     if (!EMAIL_RE.test(email) || email.length > 160) {
       return res.status(400).json({ error: 'Enter a valid email address' });
@@ -317,12 +354,29 @@ export function createApp({
       return res.status(400).json({ error: 'Invalid or expired OTP code. Please try again.' });
     }
 
+    let verifiedUser = result.data.user;
+    if (
+      verifiedUser.user_metadata?.signup_intent === 'admin'
+      && await canGrantAdminOnSignup(email)
+    ) {
+      const { data: updated } = await db.auth.admin.updateUserById(verifiedUser.id, {
+        app_metadata: { ...(verifiedUser.app_metadata || {}), role: 'admin' },
+      });
+      if (updated?.user) verifiedUser = updated.user;
+    }
+
+    const userIsAdmin = isAdminUser(verifiedUser, adminEmails);
+    if (requestedRole === 'admin' && !userIsAdmin) {
+      return res.status(403).json({
+        error: 'This account does not have organiser access. Switch to Participant or ask an organiser to add you in Admin Panel.',
+      });
+    }
+
     setSessionCookies(req, res, result.data.session);
-    const userIsAdmin = isAdminUser(result.data.user, adminEmails);
     res.json({
       ok: true,
-      user: serializeUser(result.data.user, adminEmails),
-      redirectTo: userIsAdmin ? '/admin.html' : '/',
+      user: serializeUser(verifiedUser, adminEmails),
+      redirectTo: requestedRole === 'admin' || userIsAdmin ? '/admin.html' : '/',
     });
   }));
 
