@@ -1,0 +1,11 @@
+{
+  "name": "eventora",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file=.env server.js",
+    "test": "node --test"
+  },
+  "dependencies": { "@supabase/supabase-js": "^2.45.0", "express": "^4.21.0" },
+  "engines": { "node": ">=22" }
+}

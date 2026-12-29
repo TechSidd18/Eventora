@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in — Eventora</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="auth-page">
+  <nav class="auth-nav" aria-label="Breadcrumb">
+    <a class="brand-link" href="/">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/>
+          <path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/>
+        </svg>
+      </span>
+      <span>Eventora</span>
+    </a>
+    <a class="back-link" href="/">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m15 18-6-6 6-6"/>
+      </svg>
+      <span>Back to Events</span>
+    </a>
+  </nav>
+
+  <main class="auth-shell">
+    <section class="auth-panel">
+      <div class="auth-intro">
+        <div>
+          <span class="eyebrow">
+            <span class="live-dot" aria-hidden="true"></span>
+            Campus Event Access
+          </span>
+          <h1>Reserve your front-row campus experience.</h1>
+          <p class="auth-intro-sub">One unified portal for student attendees and campus event organisers.</p>
+
+          <div class="pass-preview" aria-hidden="true">
+            <div class="pass-top">
+              <span>Verified Pass</span>
+              <span>Seat #14 · Confirmed</span>
+            </div>
+            <p class="pass-title">Code Sprint Hackathon</p>
+            <p class="pass-meta">Lab 3, CS Block · 10:00 AM</p>
+            <div class="pass-divider">
+              <span>Attendee &amp; Organiser SSO</span>
+              <span>HTTP-Only Cookie</span>
+            </div>
+          </div>
+
+          <ul class="role-highlights">
+            <li>
+              <span class="highlight-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="m16 11 2 2 4-4"/>
+                </svg>
+              </span>
+              <div>
+                <strong>Attendee Pass</strong>
+                Instant seat reservations, live capacity tracking, and one-click cancellations.
+              </div>
+            </li>
+            <li>
+              <span class="highlight-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/>
+                </svg>
+              </span>
+              <div>
+                <strong>Organiser Command</strong>
+                Publish campus events, enforce seat limits, and inspect live attendee rosters.
+              </div>
+            </li>
+          </ul>
+        </div>
+
+        <p class="auth-note">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+          </svg>
+          Secured by Supabase Auth &amp; HTTP-only session cookies
+        </p>
+      </div>
+
+      <div class="auth-card">
+        <div id="alreadySignedIn" class="already-box hidden" aria-live="polite">
+          <div class="already-header">
+            <div id="avatarInitials" class="avatar-circle">U</div>
+            <div>
+              <h3 id="sessionName"></h3>
+              <p>
+                <span id="sessionEmail"></span> ·
+                <span id="sessionRole" class="role-badge"></span>
+              </p>
+            </div>
+          </div>
+          <p id="alreadyHint" class="msg msg-error hidden"></p>
+          <div class="already-actions">
+            <a href="/" class="btn">Continue to Events</a>
+            <a id="goAdminLink" href="/admin.html" class="btn btn-indigo hidden">Open Organiser Panel</a>
+            <button id="switchAccountBtn" type="button" class="btn-secondary">Sign out &amp; switch</button>
+          </div>
+        </div>
+
+        <div id="authFlow">
+          <h2 id="formHeading">Sign in to Eventora</h2>
+          <p id="formSub" class="auth-sub">Select your role and enter your credentials.</p>
+
+          <div id="roleSwitch" class="segmented" role="tablist" aria-label="Account role">
+            <button type="button" class="seg-btn active" data-role="attendee" role="tab" aria-selected="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
+              </svg>
+              <span>Attendee</span>
+            </button>
+            <button type="button" class="seg-btn" data-role="admin" role="tab" aria-selected="false">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/>
+              </svg>
+              <span>Organiser / Admin</span>
+            </button>
+          </div>
+
+          <div id="modeTabs" class="tabs" role="tablist" aria-label="Authentication mode">
+            <button type="button" class="tab-btn active" data-mode="login" role="tab" aria-selected="true">Sign In</button>
+            <button type="button" id="signupTabBtn" class="tab-btn" data-mode="signup" role="tab" aria-selected="false">Create Account</button>
+          </div>
+
+          <div id="authMsg" class="msg" role="status" aria-live="polite"></div>
+          <div id="resendWrap" class="hidden" style="margin-bottom: .95rem;">
+            <button type="button" id="resendBtn" class="btn-secondary btn-sm">Resend confirmation email</button>
+          </div>
+
+          <form id="authForm">
+            <label id="nameField" class="hidden">
+              Full name
+              <div class="input-box">
+                <svg class="field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
+                </svg>
+                <input id="nameInput" name="name" type="text" maxlength="80" autocomplete="name" placeholder="e.g. Aarav Sharma">
+              </div>
+            </label>
+
+            <label id="emailField">
+              Email address
+              <div class="input-box">
+                <svg class="field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>
+                </svg>
+                <input id="emailInput" name="email" type="email" maxlength="160" autocomplete="email" placeholder="you@campus.edu" required>
+              </div>
+            </label>
+
+            <label id="passwordField">
+              Password
+              <div class="input-box has-toggle">
+                <svg class="field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                </svg>
+                <input id="passwordInput" name="password" type="password" minlength="8" maxlength="128" autocomplete="current-password" placeholder="At least 8 characters" required>
+                <button type="button" class="toggle-vis" data-target="passwordInput" aria-pressed="false" aria-label="Show password"></button>
+              </div>
+              <div id="strengthWrap" class="strength-wrap hidden" aria-hidden="true">
+                <div class="strength-track"><div id="strengthFill" class="strength-fill"></div></div>
+                <span id="strengthLabel" class="strength-label"></span>
+              </div>
+            </label>
+
+            <label id="adminKeyField" class="hidden">
+              Organiser access key
+              <div class="input-box has-toggle">
+                <svg class="field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/>
+                </svg>
+                <input id="adminKeyInput" name="adminKey" type="password" autocomplete="off" placeholder="Enter ADMIN_KEY from server .env">
+                <button type="button" class="toggle-vis" data-target="adminKeyInput" aria-pressed="false" aria-label="Show organiser access key"></button>
+              </div>
+              <span class="field-hint">Required once to activate organiser privileges for your account.</span>
+            </label>
+
+            <button id="submitBtn" class="submit-btn" type="submit">Sign In</button>
+
+            <div id="authFooterLinks" class="auth-footer-links">
+              <button type="button" id="forgotLink" class="inline-link">Forgot password?</button>
+              <button type="button" id="backToSignInLink" class="inline-link hidden">← Back to Sign In</button>
+            </div>
+          </form>
+
+          <form id="resetForm" class="hidden">
+            <label>
+              New password
+              <div class="input-box has-toggle">
+                <svg class="field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                </svg>
+                <input id="resetPasswordInput" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="At least 8 characters" required>
+                <button type="button" class="toggle-vis" data-target="resetPasswordInput" aria-pressed="false" aria-label="Show new password"></button>
+              </div>
+            </label>
+
+            <label>
+              Confirm new password
+              <div class="input-box">
+                <svg class="field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/>
+                </svg>
+                <input id="resetConfirmInput" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Re-enter password" required>
+              </div>
+            </label>
+
+            <button id="resetSubmitBtn" class="submit-btn" type="submit">Update Password</button>
+          </form>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="login.js"></script>
+</body>
+</html>

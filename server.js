@@ -1,0 +1,521 @@
+import express from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createClient } from '@supabase/supabase-js';
+import {
+  ACCESS_COOKIE,
+  REFRESH_COOKIE,
+  clearSessionCookies,
+  createRateLimiter,
+  createSessionResolver,
+  isAdminUser,
+  parseAdminEmails,
+  parseCookies,
+  serializeUser,
+  setSessionCookies,
+  verifyAdminKey,
+} from './lib/auth.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const SUPABASE_CLIENT_OPTIONS = {
+  auth: {
+    persistSession: false,
+    autoRefreshToken: false,
+    detectSessionInUrl: false,
+  },
+};
+
+const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+function getOriginUrl(req, fallbackPort = 3000) {
+  const protoHeader = (req.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
+  const proto = protoHeader === 'https' || req.secure ? 'https' : 'http';
+  const host = req.get('host') || `localhost:${fallbackPort}`;
+  const safeHost = /^[a-zA-Z0-9.-]+(:\d+)?$/.test(host) ? host : `localhost:${fallbackPort}`;
+  return `${proto}://${safeHost}`;
+}
+
+function describeDbError(error, fallback) {
+  console.error(fallback, error);
+  const msg = String(error?.message || '');
+  const code = String(error?.code || '');
+  if (
+    code === 'PGRST205'
+    || code === '42P01'
+    || /relation .* does not exist|could not find the (table|view)|schema cache/i.test(msg)
+  ) {
+    return {
+      status: 503,
+      code: 'SCHEMA_MISSING',
+      error: 'Supabase tables are missing. Paste schema.sql into your Supabase SQL Editor and run it.',
+    };
+  }
+  if (/invalid api key|unauthorized|jwt|forbidden/i.test(msg)) {
+    return {
+      status: 502,
+      code: 'INVALID_CREDENTIALS',
+      error: 'Supabase rejected the server key. Check SUPABASE_URL and SUPABASE_SERVICE_KEY in .env.',
+    };
+  }
+  if (/fetch failed|enotfound|econnrefused|etimedout/i.test(msg)) {
+    return {
+      status: 502,
+      code: 'NETWORK_ERROR',
+      error: 'Cannot reach Supabase from this server. Check SUPABASE_URL and network access.',
+    };
+  }
+  return { status: 500, code: 'DB_ERROR', error: fallback };
+}
+
+export function createApp({
+  db,
+  createAuthClient,
+  adminKey = '',
+  adminEmails = new Set(),
+  port = 3000,
+  rateLimitOptions,
+} = {}) {
+  if (!db) throw new Error('Supabase db client is required');
+  if (!createAuthClient) throw new Error('createAuthClient factory is required');
+
+  const app = express();
+  const resolveSession = createSessionResolver({ db, createAuthClient });
+  const rateLimit = createRateLimiter(rateLimitOptions);
+
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '16kb' }));
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  app.use('/api', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      const origin = req.get('origin');
+      if (origin) {
+        try {
+          const host = req.get('host');
+          if (!host || new URL(origin).host !== host) {
+            return res.status(403).json({ error: 'Cross-origin request blocked' });
+          }
+        } catch {
+          return res.status(403).json({ error: 'Invalid origin header' });
+        }
+      }
+    }
+    next();
+  });
+
+  app.use(express.static(path.join(__dirname, 'public')));
+
+  const requireAuth = asyncHandler(async (req, res, next) => {
+    const user = await resolveSession(req, res);
+    if (!user) return res.status(401).json({ error: 'Please sign in to continue' });
+    next();
+  });
+
+  const requireAdmin = asyncHandler(async (req, res, next) => {
+    const user = await resolveSession(req, res);
+    if (!user) return res.status(401).json({ error: 'Please sign in to continue' });
+    if (!isAdminUser(user, adminEmails)) {
+      return res.status(403).json({ error: 'Organiser access required' });
+    }
+    next();
+  });
+
+  app.get('/api/auth/session', asyncHandler(async (req, res) => {
+    const user = await resolveSession(req, res);
+    res.json({ user: serializeUser(user, adminEmails) });
+  }));
+
+  app.post('/api/auth/login', rateLimit('login'), asyncHandler(async (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const password = String(req.body?.password ?? '');
+    const requestedRole = req.body?.role === 'admin' ? 'admin' : 'attendee';
+
+    if (!EMAIL_RE.test(email) || email.length > 160 || !password) {
+      return res.status(400).json({ error: 'Enter a valid email and password' });
+    }
+
+    const { data, error } = await createAuthClient().auth.signInWithPassword({ email, password });
+    if (error) {
+      if (error.code === 'email_not_confirmed' || /not confirmed/i.test(error.message || '')) {
+        return res.status(403).json({
+          error: 'Please confirm your email address before signing in.',
+          code: 'email_not_confirmed',
+        });
+      }
+      return res.status(401).json({ error: 'Invalid email or password' });
+    }
+
+    if (!data?.session || !data?.user) {
+      return res.status(401).json({ error: 'Invalid email or password' });
+    }
+
+    const userIsAdmin = isAdminUser(data.user, adminEmails);
+    if (requestedRole === 'admin' && !userIsAdmin) {
+      return res.status(403).json({
+        error: 'This account does not have organiser privileges. Activate organiser access with the organiser key or sign in as an attendee.',
+      });
+    }
+
+    setSessionCookies(req, res, data.session);
+    res.json({
+      ok: true,
+      user: serializeUser(data.user, adminEmails),
+      redirectTo: requestedRole === 'admin' || userIsAdmin ? '/admin.html' : '/',
+    });
+  }));
+
+  app.post('/api/auth/signup', rateLimit('signup'), asyncHandler(async (req, res) => {
+    const name = String(req.body?.name ?? '').trim();
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const password = String(req.body?.password ?? '');
+    const role = req.body?.role === 'admin' ? 'admin' : 'attendee';
+    const providedAdminKey = String(req.body?.adminKey ?? '');
+
+    if (!name || name.length > 80) {
+      return res.status(400).json({ error: 'Enter your full name (up to 80 characters)' });
+    }
+    if (!EMAIL_RE.test(email) || email.length > 160) {
+      return res.status(400).json({ error: 'Enter a valid email address' });
+    }
+    if (password.length < 8 || password.length > 128) {
+      return res.status(400).json({ error: 'Password must be between 8 and 128 characters' });
+    }
+
+    if (role === 'admin') {
+      if (!adminKey) {
+        return res.status(403).json({ error: 'Organiser registration is disabled because ADMIN_KEY is not set on the server' });
+      }
+      if (!verifyAdminKey(adminKey, providedAdminKey)) {
+        return res.status(403).json({ error: 'Invalid organiser access key' });
+      }
+
+      const { error: createErr } = await db.auth.admin.createUser({
+        email,
+        password,
+        email_confirm: true,
+        user_metadata: { name },
+        app_metadata: { role: 'admin' },
+      });
+
+      if (createErr) {
+        const alreadyExists = createErr.code === 'email_exists'
+          || /already.*(registered|exists)/i.test(createErr.message || '');
+
+        if (!alreadyExists) {
+          return res.status(400).json({ error: createErr.message || 'Could not create organiser account' });
+        }
+
+        // Only elevate an existing account after proving ownership of its password.
+        const { data: existingSignIn, error: existingErr } = await createAuthClient().auth.signInWithPassword({
+          email,
+          password,
+        });
+        if (existingErr || !existingSignIn?.user) {
+          return res.status(401).json({
+            error: 'An account with this email already exists and the password did not match',
+          });
+        }
+
+        const { error: updateErr } = await db.auth.admin.updateUserById(existingSignIn.user.id, {
+          app_metadata: { ...(existingSignIn.user.app_metadata || {}), role: 'admin' },
+          user_metadata: { ...(existingSignIn.user.user_metadata || {}), name },
+        });
+        if (updateErr) {
+          return res.status(500).json({ error: 'Could not activate organiser privileges' });
+        }
+      }
+
+      const { data: sessionData, error: signInErr } = await createAuthClient().auth.signInWithPassword({
+        email,
+        password,
+      });
+      if (signInErr || !sessionData?.session || !sessionData?.user) {
+        return res.status(500).json({ error: 'Organiser account created, please sign in' });
+      }
+
+      setSessionCookies(req, res, sessionData.session);
+      return res.status(201).json({
+        ok: true,
+        user: serializeUser(sessionData.user, adminEmails),
+        redirectTo: '/admin.html',
+      });
+    }
+
+    const emailRedirectTo = `${getOriginUrl(req, port)}/login.html?confirmed=1`;
+    const { data, error } = await createAuthClient().auth.signUp({
+      email,
+      password,
+      options: { data: { name }, emailRedirectTo },
+    });
+
+    if (error) {
+      if (error.code === 'user_already_exists' || /already.*(registered|exists)/i.test(error.message || '')) {
+        return res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
+      }
+      return res.status(400).json({ error: error.message || 'Sign up failed' });
+    }
+
+    if (data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      return res.status(202).json({
+        ok: true,
+        requiresEmailConfirmation: true,
+        message: 'If this email is not already registered, check your inbox for a confirmation link before signing in.',
+      });
+    }
+
+    if (data?.session && data?.user) {
+      setSessionCookies(req, res, data.session);
+      return res.status(201).json({
+        ok: true,
+        user: serializeUser(data.user, adminEmails),
+        redirectTo: '/',
+      });
+    }
+
+    res.status(202).json({
+      ok: true,
+      requiresEmailConfirmation: true,
+      message: 'Account created! Check your email for a confirmation link before signing in.',
+    });
+  }));
+
+  app.post('/api/auth/resend-confirmation', rateLimit('resend'), asyncHandler(async (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    if (!EMAIL_RE.test(email) || email.length > 160) {
+      return res.status(400).json({ error: 'Enter a valid email address' });
+    }
+
+    await createAuthClient().auth.resend({
+      type: 'signup',
+      email,
+      options: { emailRedirectTo: `${getOriginUrl(req, port)}/login.html?confirmed=1` },
+    }).catch(() => {});
+
+    res.json({
+      ok: true,
+      message: 'If an unconfirmed account exists for this email, a new confirmation link has been sent.',
+    });
+  }));
+
+  app.post('/api/auth/forgot-password', rateLimit('forgot'), asyncHandler(async (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    if (!EMAIL_RE.test(email) || email.length > 160) {
+      return res.status(400).json({ error: 'Enter a valid email address' });
+    }
+
+    await createAuthClient().auth.resetPasswordForEmail(email, {
+      redirectTo: `${getOriginUrl(req, port)}/login.html`,
+    }).catch(() => {});
+
+    res.json({
+      ok: true,
+      message: 'If an account exists for this email, a password reset link has been sent.',
+    });
+  }));
+
+  app.post('/api/auth/reset-password', rateLimit('reset'), asyncHandler(async (req, res) => {
+    const accessToken = String(req.body?.accessToken ?? '').trim();
+    const password = String(req.body?.password ?? '');
+    if (!accessToken || password.length < 8 || password.length > 128) {
+      return res.status(400).json({ error: 'Valid reset token and a password of 8–128 characters are required' });
+    }
+
+    const { data, error } = await db.auth.getUser(accessToken);
+    if (error || !data?.user) {
+      return res.status(401).json({ error: 'Password reset link is invalid or expired. Please request a new one.' });
+    }
+
+    const { error: updateErr } = await db.auth.admin.updateUserById(data.user.id, { password });
+    if (updateErr) {
+      return res.status(400).json({ error: updateErr.message || 'Could not update password' });
+    }
+
+    const { data: signInData } = await createAuthClient().auth.signInWithPassword({
+      email: data.user.email,
+      password,
+    });
+    if (signInData?.session && signInData?.user) {
+      setSessionCookies(req, res, signInData.session);
+      return res.json({
+        ok: true,
+        user: serializeUser(signInData.user, adminEmails),
+        redirectTo: isAdminUser(signInData.user, adminEmails) ? '/admin.html' : '/',
+      });
+    }
+
+    res.json({ ok: true, redirectTo: '/login.html' });
+  }));
+
+  app.post('/api/auth/logout', asyncHandler(async (req, res) => {
+    const cookies = parseCookies(req.headers.cookie);
+    const accessToken = cookies[ACCESS_COOKIE];
+    resolveSession.invalidateRefresh(cookies[REFRESH_COOKIE]);
+    if (accessToken) {
+      await db.auth.admin.signOut(accessToken, 'local').catch(() => {});
+    }
+    clearSessionCookies(req, res);
+    res.json({ ok: true });
+  }));
+
+  app.get('/api/events', asyncHandler(async (req, res) => {
+    const { data, error } = await db.from('event_list').select('*').order('starts_at');
+    if (error) {
+      const info = describeDbError(error, 'Could not load events');
+      return res.status(info.status).json({ error: info.error, code: info.code });
+    }
+    res.json(data);
+  }));
+
+  app.get('/api/my-registrations', requireAuth, asyncHandler(async (req, res) => {
+    const email = String(req.user.email || '').trim().toLowerCase();
+    const { data, error } = await db
+      .from('registrations')
+      .select('id, event_id, name, email, created_at')
+      .eq('email', email)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      const info = describeDbError(error, 'Could not load your registrations');
+      return res.status(info.status).json({ error: info.error, code: info.code });
+    }
+    res.json(data);
+  }));
+
+  app.post('/api/register', requireAuth, asyncHandler(async (req, res) => {
+    const event_id = Number(req.body?.event_id);
+    const name = String(req.body?.name ?? req.user.user_metadata?.name ?? '').trim();
+    const email = String(req.user.email ?? '').trim().toLowerCase();
+
+    if (!Number.isInteger(event_id) || event_id <= 0 || !name || name.length > 80 || !EMAIL_RE.test(email)) {
+      return res.status(400).json({ error: 'Valid event and name are required' });
+    }
+
+    const { error } = await db.from('registrations').insert({ event_id, name, email });
+    if (!error) return res.status(201).json({ ok: true });
+    if (error.code === '23505') return res.status(409).json({ error: 'You are already registered for this event' });
+    if (error.code === '23503') return res.status(404).json({ error: 'Event not found' });
+    if ((error.message || '').includes('EVENT_FULL')) return res.status(409).json({ error: 'All seats for this event are booked' });
+    res.status(500).json({ error: 'Registration failed, please try again' });
+  }));
+
+  app.delete('/api/registrations/:eventId', requireAuth, asyncHandler(async (req, res) => {
+    const eventId = Number(req.params.eventId);
+    const email = String(req.user.email ?? '').trim().toLowerCase();
+    if (!Number.isInteger(eventId) || eventId <= 0) {
+      return res.status(400).json({ error: 'Invalid event ID' });
+    }
+
+    const { error } = await db
+      .from('registrations')
+      .delete()
+      .eq('event_id', eventId)
+      .eq('email', email);
+
+    if (error) return res.status(500).json({ error: 'Could not cancel registration' });
+    res.json({ ok: true });
+  }));
+
+  app.post('/api/events', requireAdmin, asyncHandler(async (req, res) => {
+    const title = String(req.body?.title ?? '').trim();
+    const venue = String(req.body?.venue ?? '').trim();
+    const startsAtRaw = String(req.body?.starts_at ?? '').trim();
+    const seats = Number(req.body?.seats);
+
+    if (
+      !title || title.length > 120
+      || !venue || venue.length > 120
+      || !startsAtRaw || Number.isNaN(Date.parse(startsAtRaw))
+      || !Number.isInteger(seats) || seats <= 0 || seats > 100000
+    ) {
+      return res.status(400).json({ error: 'Enter valid title, venue, date/time, and seat count' });
+    }
+
+    const { data, error } = await db
+      .from('events')
+      .insert({ title, venue, starts_at: new Date(startsAtRaw).toISOString(), seats })
+      .select()
+      .single();
+
+    if (error) return res.status(500).json({ error: 'Could not create event' });
+    res.status(201).json(data);
+  }));
+
+  app.get('/api/events/:id/registrations', requireAdmin, asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid event ID' });
+    }
+
+    const { data, error } = await db
+      .from('registrations')
+      .select('id, name, email, created_at')
+      .eq('event_id', id)
+      .order('created_at', { ascending: true });
+
+    if (error) return res.status(500).json({ error: 'Could not load event attendees' });
+    res.json(data);
+  }));
+
+  app.delete('/api/events/:id', requireAdmin, asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid event ID' });
+    }
+
+    const { error } = await db.from('events').delete().eq('id', id);
+    if (error) return res.status(500).json({ error: 'Could not delete event' });
+    res.json({ ok: true });
+  }));
+
+  app.use((err, req, res, next) => {
+    if (err?.type === 'entity.parse.failed') {
+      return res.status(400).json({ error: 'Invalid JSON request body' });
+    }
+    console.error(err);
+    if (res.headersSent) return next(err);
+    res.status(500).json({ error: 'Internal server error' });
+  });
+
+  return app;
+}
+
+const isMainModule = Boolean(
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+);
+
+if (isMainModule) {
+  const {
+    SUPABASE_URL,
+    SUPABASE_SERVICE_KEY,
+    ADMIN_KEY = '',
+    ADMIN_EMAILS = '',
+    PORT = 3000,
+  } = process.env;
+
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
+    console.error('Missing SUPABASE_URL or SUPABASE_SERVICE_KEY in environment');
+    process.exit(1);
+  }
+
+  const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, SUPABASE_CLIENT_OPTIONS);
+  const createAuthClient = () =>
+    createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, SUPABASE_CLIENT_OPTIONS);
+
+  const app = createApp({
+    db,
+    createAuthClient,
+    adminKey: ADMIN_KEY,
+    adminEmails: parseAdminEmails(ADMIN_EMAILS),
+    port: PORT,
+  });
+
+  app.listen(PORT, () => console.log(`http://localhost:${PORT}`));
+}
