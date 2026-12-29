@@ -118,6 +118,8 @@ function createMockSupabase() {
     return builder;
   }
 
+  const pendingOtps = new Map();
+
   const db = {
     from: (table) => queryBuilder(table),
     auth: {
@@ -127,6 +129,37 @@ function createMockSupabase() {
         return { data: { user: structuredClone(user) }, error: null };
       },
       admin: {
+        async generateLink({ type, email, password, options }) {
+          const lower = email.toLowerCase();
+          let user = usersByEmail.get(lower);
+          if (type === 'signup') {
+            if (user) {
+              return { data: { properties: null, user: null }, error: { message: 'User already registered' } };
+            }
+            user = {
+              id: `00000000-0000-0000-0000-${String(nextUserId++).padStart(12, '0')}`,
+              email: lower,
+              password,
+              confirmed: false,
+              user_metadata: options?.data || {},
+              app_metadata: {},
+            };
+            usersByEmail.set(lower, user);
+          }
+          if (!user) return { data: { properties: null, user: null }, error: { message: 'User not found' } };
+          const email_otp = type === 'signup' ? '738291' : '492018';
+          pendingOtps.set(lower, email_otp);
+          return {
+            data: {
+              properties: {
+                email_otp,
+                action_link: `https://example.supabase.co/auth/v1/verify?token=tok&type=${type}`,
+              },
+              user: structuredClone(user),
+            },
+            error: null,
+          };
+        },
         async createUser({ email, password, email_confirm, user_metadata = {}, app_metadata = {} }) {
           const lower = email.toLowerCase();
           if (usersByEmail.has(lower)) {
@@ -166,8 +199,6 @@ function createMockSupabase() {
       },
     },
   };
-
-  const pendingOtps = new Map();
 
   function createAuthClient() {
     return {
@@ -630,6 +661,49 @@ test('verify-otp rejects non-numeric OTP tokens', async () => {
       body: JSON.stringify({ email: 'student@campus.edu', token: 'abc123', type: 'signup' }),
     });
     assert.equal(res.status, 400);
+  });
+});
+
+test('direct SMTP delivery via generateLink sends numeric OTP and verifies organiser and participant accounts', async () => {
+  const sent = [];
+  await withServer({
+    adminEmails: new Set(),
+    sendEmail: async (mail) => sent.push(mail),
+  }, async ({ baseUrl }) => {
+    const orgRes = await fetch(`${baseUrl}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Siddhu Deep',
+        email: 'sidd@campus.edu',
+        password: 'password123',
+        role: 'admin',
+      }),
+    });
+    assert.equal(orgRes.status, 202);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].subject, /738291/);
+
+    // Resend confirmation while unconfirmed sends a fresh numeric OTP
+    const resendRes = await fetch(`${baseUrl}/api/auth/resend-confirmation`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'sidd@campus.edu' }),
+    });
+    assert.equal(resendRes.status, 200);
+    assert.equal(sent.length, 2);
+    assert.match(sent[1].subject, /492018/);
+
+    const verifyRes = await fetch(`${baseUrl}/api/auth/verify-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'sidd@campus.edu', token: '492018', type: 'signup', role: 'admin' }),
+    });
+    assert.equal(verifyRes.status, 200);
+    const verified = await verifyRes.json();
+    assert.equal(verified.user.role, 'admin');
+    assert.equal(verified.redirectTo, '/admin.html');
+    assert.ok(extractCookies(verifyRes).jar.ev_access_token);
   });
 });
 

@@ -1,6 +1,7 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import nodemailer from 'nodemailer';
 import { createClient } from '@supabase/supabase-js';
 import {
   ACCESS_COOKIE,
@@ -107,6 +108,7 @@ export function createApp({
   adminEmails = new Set(),
   port = 3000,
   rateLimitOptions,
+  sendEmail = null,
 } = {}) {
   if (!db) throw new Error('Supabase db client is required');
   if (!createAuthClient) throw new Error('createAuthClient factory is required');
@@ -231,6 +233,34 @@ export function createApp({
     return updated?.user || user;
   }
 
+  async function findAuthUserByEmail(email) {
+    for (let page = 1; page <= 5; page += 1) {
+      const { data, error } = await db.auth.admin.listUsers({ page, perPage: 200 });
+      if (error) return { user: null, error };
+      const users = data?.users || [];
+      const match = users.find((u) => (u.email || '').toLowerCase() === email);
+      if (match) return { user: match, error: null };
+      if (users.length < 200) break;
+    }
+    return { user: null, error: null };
+  }
+
+  async function sendOtpEmail(to, otp, purpose = 'verify your Eventora account') {
+    await sendEmail({
+      to,
+      subject: `${otp} is your Eventora verification code`,
+      text: `Your Eventora OTP to ${purpose} is: ${otp}\n\nThis code expires soon. If you did not request this, ignore this email.`,
+      html: `
+        <div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:460px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:14px;">
+          <h2 style="margin:0 0 8px;color:#12102b;">Eventora Verification Code</h2>
+          <p style="margin:0 0 18px;color:#4b5563;font-size:15px;">Use this numeric OTP to ${purpose}:</p>
+          <div style="background:#f5f6fb;border:1px solid #daddef;border-radius:10px;padding:16px;text-align:center;font-family:ui-monospace,Menlo,monospace;font-size:30px;font-weight:800;letter-spacing:8px;color:#12102b;">${otp}</div>
+          <p style="margin:18px 0 0;color:#6b7280;font-size:13px;">If you did not request this code, you can safely ignore this email.</p>
+        </div>
+      `,
+    });
+  }
+
   app.post('/api/auth/signup', rateLimit('signup'), asyncHandler(async (req, res) => {
     const name = String(req.body?.name ?? '').trim();
     const rollNo = String(req.body?.rollNo ?? '').trim();
@@ -264,6 +294,66 @@ export function createApp({
     const metadata = role === 'admin'
       ? { name, signup_intent: 'admin' }
       : { name, roll_no: rollNo };
+
+    if (sendEmail) {
+      const { user: existing, error: lookupErr } = await findAuthUserByEmail(email);
+      if (lookupErr) {
+        return res.status(500).json({ error: 'Could not check account status' });
+      }
+      if (existing) {
+        const isConfirmed = Boolean(existing.email_confirmed_at || existing.confirmed_at || existing.confirmed);
+        if (isConfirmed) {
+          return res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
+        }
+
+        await db.auth.admin.updateUserById(existing.id, { password, user_metadata: metadata });
+        const { data: linkData, error: linkErr } = await db.auth.admin.generateLink({
+          type: 'magiclink',
+          email,
+        });
+        const otp = linkData?.properties?.email_otp;
+        if (linkErr || !otp) {
+          return res.status(500).json({ error: linkErr?.message || 'Could not generate OTP code' });
+        }
+        try {
+          await sendOtpEmail(email, otp);
+        } catch (mailErr) {
+          console.error('SMTP send failed:', mailErr);
+          return res.status(502).json({ error: 'Could not send OTP email. Check SMTP_USER and SMTP_PASS in .env.' });
+        }
+        return res.status(202).json({
+          ok: true,
+          requiresOtp: true,
+          otpType: 'email',
+          email,
+          message: 'Verification OTP sent to your email. Enter the numeric code below.',
+        });
+      }
+
+      const { data: linkData, error: linkErr } = await db.auth.admin.generateLink({
+        type: 'signup',
+        email,
+        password,
+        options: { data: metadata },
+      });
+      const otp = linkData?.properties?.email_otp;
+      if (linkErr || !otp) {
+        return res.status(400).json({ error: linkErr?.message || 'Sign up failed' });
+      }
+      try {
+        await sendOtpEmail(email, otp);
+      } catch (mailErr) {
+        console.error('SMTP send failed:', mailErr);
+        return res.status(502).json({ error: 'Could not send OTP email. Check SMTP_USER and SMTP_PASS in .env.' });
+      }
+      return res.status(202).json({
+        ok: true,
+        requiresOtp: true,
+        otpType: 'signup',
+        email,
+        message: 'Verification OTP sent to your email. Enter the numeric code below.',
+      });
+    }
 
     const { data, error } = await createAuthClient().auth.signUp({
       email,
@@ -320,13 +410,32 @@ export function createApp({
       return res.status(400).json({ error: 'Enter a valid email address' });
     }
 
-    await createAuthClient().auth.signInWithOtp({
-      email,
-      options: {
-        shouldCreateUser: false,
-        emailRedirectTo: `${getOriginUrl(req, port)}/login.html`,
-      },
-    }).catch(() => {});
+    if (sendEmail) {
+      const { user: existing } = await findAuthUserByEmail(email);
+      if (existing) {
+        const { data: linkData, error: linkErr } = await db.auth.admin.generateLink({
+          type: 'magiclink',
+          email,
+        });
+        const otp = linkData?.properties?.email_otp;
+        if (!linkErr && otp) {
+          try {
+            await sendOtpEmail(email, otp, 'sign in to Eventora');
+          } catch (mailErr) {
+            console.error('SMTP send failed:', mailErr);
+            return res.status(502).json({ error: 'Could not send OTP email. Check SMTP_USER and SMTP_PASS in .env.' });
+          }
+        }
+      }
+    } else {
+      await createAuthClient().auth.signInWithOtp({
+        email,
+        options: {
+          shouldCreateUser: false,
+          emailRedirectTo: `${getOriginUrl(req, port)}/login.html`,
+        },
+      }).catch(() => {});
+    }
 
     res.json({
       ok: true,
@@ -390,15 +499,34 @@ export function createApp({
       return res.status(400).json({ error: 'Enter a valid email address' });
     }
 
-    await createAuthClient().auth.resend({
-      type: 'signup',
-      email,
-      options: { emailRedirectTo: `${getOriginUrl(req, port)}/login.html?confirmed=1` },
-    }).catch(() => {});
+    if (sendEmail) {
+      const { user: existing } = await findAuthUserByEmail(email);
+      if (existing && !existing.email_confirmed_at && !existing.confirmed_at) {
+        const { data: linkData, error: linkErr } = await db.auth.admin.generateLink({
+          type: 'magiclink',
+          email,
+        });
+        const otp = linkData?.properties?.email_otp;
+        if (!linkErr && otp) {
+          try {
+            await sendOtpEmail(email, otp);
+          } catch (mailErr) {
+            console.error('SMTP resend failed:', mailErr);
+            return res.status(502).json({ error: 'Could not send OTP email. Check SMTP_USER and SMTP_PASS in .env.' });
+          }
+        }
+      }
+    } else {
+      await createAuthClient().auth.resend({
+        type: 'signup',
+        email,
+        options: { emailRedirectTo: `${getOriginUrl(req, port)}/login.html?confirmed=1` },
+      }).catch(() => {});
+    }
 
     res.json({
       ok: true,
-      message: 'If an unconfirmed account exists for this email, a new confirmation link has been sent.',
+      message: 'If an unconfirmed account exists for this email, a new verification OTP has been sent.',
     });
   }));
 
@@ -408,9 +536,28 @@ export function createApp({
       return res.status(400).json({ error: 'Enter a valid email address' });
     }
 
-    await createAuthClient().auth.resetPasswordForEmail(email, {
-      redirectTo: `${getOriginUrl(req, port)}/login.html`,
-    }).catch(() => {});
+    const redirectTo = `${getOriginUrl(req, port)}/login.html`;
+    if (sendEmail) {
+      const { user: existing } = await findAuthUserByEmail(email);
+      if (existing) {
+        const { data: linkData, error: linkErr } = await db.auth.admin.generateLink({
+          type: 'recovery',
+          email,
+          options: { redirectTo },
+        });
+        const resetLink = linkData?.properties?.action_link;
+        if (!linkErr && resetLink) {
+          await sendEmail({
+            to: email,
+            subject: 'Reset your Eventora password',
+            text: `Reset your Eventora password by opening this link:\n${resetLink}`,
+            html: `<p>Click the button below to reset your Eventora password:</p><p><a href="${resetLink}" style="display:inline-block;padding:10px 18px;background:#ffc83d;color:#12102b;font-weight:700;border-radius:8px;text-decoration:none;">Reset Password</a></p>`,
+          }).catch((err) => console.error('Reset email error:', err));
+        }
+      }
+    } else {
+      await createAuthClient().auth.resetPasswordForEmail(email, { redirectTo }).catch(() => {});
+    }
 
     res.json({
       ok: true,
@@ -702,6 +849,11 @@ if (isMainModule) {
     SUPABASE_URL,
     SUPABASE_SERVICE_KEY,
     ADMIN_EMAILS = '',
+    SMTP_HOST = 'smtp.gmail.com',
+    SMTP_PORT = '465',
+    SMTP_USER = '',
+    SMTP_PASS = '',
+    SMTP_FROM = '',
     PORT = 3000,
   } = process.env;
 
@@ -713,6 +865,27 @@ if (isMainModule) {
     process.exit(1);
   }
 
+  let sendEmail = null;
+  const smtpUser = String(SMTP_USER).trim();
+  const rawPass = String(SMTP_PASS).trim();
+  const smtpHost = String(SMTP_HOST).trim() || 'smtp.gmail.com';
+  const smtpPort = Number(SMTP_PORT) || 465;
+  const smtpPass = smtpHost.includes('gmail') ? rawPass.replace(/\s+/g, '') : rawPass;
+
+  if (smtpUser && smtpPass) {
+    const transporter = nodemailer.createTransport({
+      host: smtpHost,
+      port: smtpPort,
+      secure: smtpPort === 465,
+      auth: { user: smtpUser, pass: smtpPass },
+    });
+    const fromHeader = String(SMTP_FROM).trim() || `Eventora <${smtpUser}>`;
+    sendEmail = async ({ to, subject, text, html }) => {
+      await transporter.sendMail({ from: fromHeader, to, subject, text, html });
+    };
+    console.log(`SMTP OTP delivery enabled via ${smtpHost} (${smtpUser})`);
+  }
+
   const db = createClient(supabaseUrl, serviceKey, SUPABASE_CLIENT_OPTIONS);
   const createAuthClient = () =>
     createClient(supabaseUrl, serviceKey, SUPABASE_CLIENT_OPTIONS);
@@ -722,6 +895,7 @@ if (isMainModule) {
     createAuthClient,
     adminEmails: parseAdminEmails(ADMIN_EMAILS),
     port: PORT,
+    sendEmail,
   });
 
   app.listen(PORT, () => console.log(`http://localhost:${PORT}`));
